@@ -1,0 +1,730 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Voicy — Type to Speak</title>
+  <style>
+    /* ------------------------------------------------------------------ */
+    /* Theme variables                                                       */
+    /* ------------------------------------------------------------------ */
+    :root {
+      --bg:        #f8f9fa;
+      --bg-card:   #ffffff;
+      --text:      #212529;
+      --text-muted:#6c757d;
+      --accent:    #6d28d9;
+      --accent-h:  #5b21b6;
+      --border:    #dee2e6;
+      --error-bg:  #fff0f0;
+      --error-fg:  #c0392b;
+      --success:   #198754;
+      --input-bg:  #ffffff;
+      --shadow:    0 2px 8px rgba(0,0,0,.08);
+    }
+    [data-theme="dark"] {
+      --bg:        #1a1a2e;
+      --bg-card:   #16213e;
+      --text:      #e0e0e0;
+      --text-muted:#9ca3af;
+      --accent:    #7c3aed;
+      --accent-h:  #6d28d9;
+      --border:    #2d2d4e;
+      --error-bg:  #3b1515;
+      --error-fg:  #f87171;
+      --success:   #34d399;
+      --input-bg:  #0f3460;
+      --shadow:    0 2px 12px rgba(0,0,0,.4);
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* Reset & base                                                         */
+    /* ------------------------------------------------------------------ */
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    html { font-size: 16px; }
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      transition: background .2s, color .2s;
+    }
+    a { color: var(--accent); }
+
+    /* ------------------------------------------------------------------ */
+    /* Header                                                               */
+    /* ------------------------------------------------------------------ */
+    header {
+      background: var(--bg-card);
+      border-bottom: 1px solid var(--border);
+      padding: .75rem 1.25rem;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      box-shadow: var(--shadow);
+      position: sticky; top: 0; z-index: 100;
+    }
+    .logo { font-size: 1.3rem; font-weight: 700; color: var(--accent); }
+    .logo span { font-weight: 300; color: var(--text-muted); }
+    .header-actions { display: flex; gap: .5rem; align-items: center; }
+
+    /* ------------------------------------------------------------------ */
+    /* Buttons                                                              */
+    /* ------------------------------------------------------------------ */
+    button {
+      cursor: pointer; border: none; border-radius: 6px;
+      font-size: .875rem; font-weight: 500;
+      padding: .45rem .9rem;
+      transition: background .15s, transform .1s;
+    }
+    button:active { transform: scale(.97); }
+    .btn-primary {
+      background: var(--accent); color: #fff;
+    }
+    .btn-primary:hover { background: var(--accent-h); }
+    .btn-stop {
+      background: #dc2626; color: #fff;
+    }
+    .btn-stop:hover { background: #b91c1c; }
+    .btn-ghost {
+      background: transparent; color: var(--text-muted);
+      border: 1px solid var(--border);
+    }
+    .btn-ghost:hover { border-color: var(--accent); color: var(--accent); }
+    .btn-phrase {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 20px;
+      padding: .3rem .75rem;
+      font-size: .8rem;
+      white-space: nowrap;
+    }
+    .btn-phrase:hover { border-color: var(--accent); color: var(--accent); }
+    .btn-phrase .kbd {
+      font-size: .7rem;
+      color: var(--text-muted);
+      margin-right: .25rem;
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* Main layout                                                          */
+    /* ------------------------------------------------------------------ */
+    main {
+      flex: 1;
+      max-width: 820px;
+      width: 100%;
+      margin: 0 auto;
+      padding: 1.25rem 1rem 5rem;
+      display: flex;
+      flex-direction: column;
+      gap: 1rem;
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* Card                                                                 */
+    /* ------------------------------------------------------------------ */
+    .card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 1rem 1.25rem;
+      box-shadow: var(--shadow);
+    }
+    .card-title {
+      font-size: .75rem;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: .05em;
+      color: var(--text-muted);
+      margin-bottom: .6rem;
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* Speaking indicator                                                   */
+    /* ------------------------------------------------------------------ */
+    .speaking-badge {
+      display: inline-flex; align-items: center; gap: .4rem;
+      background: #d1fae5; color: #065f46;
+      border-radius: 20px; padding: .25rem .75rem;
+      font-size: .8rem; font-weight: 600;
+      opacity: 0; pointer-events: none;
+      transition: opacity .2s;
+    }
+    [data-theme="dark"] .speaking-badge { background: #064e3b; color: #34d399; }
+    .speaking-badge.visible { opacity: 1; pointer-events: auto; }
+    .speaking-badge .dot {
+      width: 8px; height: 8px; border-radius: 50%;
+      background: currentColor;
+      animation: pulse 1s infinite;
+    }
+    @keyframes pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50%       { opacity: .5; transform: scale(1.4); }
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* Compose area                                                         */
+    /* ------------------------------------------------------------------ */
+    .compose-row {
+      display: flex; gap: .5rem; align-items: flex-end;
+    }
+    #text-input {
+      flex: 1; resize: vertical;
+      min-height: 80px; max-height: 240px;
+      padding: .6rem .8rem;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--input-bg);
+      color: var(--text);
+      font-size: 1rem;
+      font-family: inherit;
+      outline: none;
+      transition: border-color .15s;
+    }
+    #text-input:focus { border-color: var(--accent); }
+    .compose-actions { display: flex; flex-direction: column; gap: .4rem; }
+
+    /* ------------------------------------------------------------------ */
+    /* Controls row (voice / rate / pitch)                                  */
+    /* ------------------------------------------------------------------ */
+    .controls-row {
+      display: flex; flex-wrap: wrap; gap: .75rem; align-items: center;
+    }
+    label { font-size: .8rem; color: var(--text-muted); }
+    select {
+      padding: .35rem .6rem; border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--input-bg); color: var(--text);
+      font-size: .85rem; cursor: pointer;
+    }
+    .slider-group {
+      display: flex; align-items: center; gap: .4rem;
+    }
+    .slider-group input[type=range] { width: 100px; cursor: pointer; accent-color: var(--accent); }
+    .slider-val { font-size: .8rem; color: var(--text-muted); min-width: 44px; }
+
+    /* ------------------------------------------------------------------ */
+    /* Quick phrases                                                        */
+    /* ------------------------------------------------------------------ */
+    .phrases-row {
+      display: flex; flex-wrap: wrap; gap: .4rem;
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* Error banner                                                         */
+    /* ------------------------------------------------------------------ */
+    .error-banner {
+      background: var(--error-bg); color: var(--error-fg);
+      border: 1px solid var(--error-fg);
+      border-radius: 8px; padding: .6rem 1rem;
+      font-size: .875rem;
+      display: none;
+    }
+    .error-banner.visible { display: block; }
+
+    /* ------------------------------------------------------------------ */
+    /* Latency table                                                        */
+    /* ------------------------------------------------------------------ */
+    .latency-table-wrap { overflow-x: auto; }
+    table {
+      width: 100%; border-collapse: collapse;
+      font-size: .8rem;
+    }
+    th, td {
+      text-align: left; padding: .4rem .6rem;
+      border-bottom: 1px solid var(--border);
+    }
+    th { color: var(--text-muted); font-weight: 600; }
+    td { color: var(--text); }
+    .latency-good { color: var(--success); font-weight: 600; }
+    .latency-warn { color: #d97706; font-weight: 600; }
+    .latency-bad  { color: var(--error-fg); font-weight: 600; }
+
+    /* ------------------------------------------------------------------ */
+    /* Status bar                                                           */
+    /* ------------------------------------------------------------------ */
+    footer {
+      position: fixed; bottom: 0; left: 0; right: 0;
+      background: var(--bg-card);
+      border-top: 1px solid var(--border);
+      padding: .4rem 1.25rem;
+      font-size: .75rem; color: var(--text-muted);
+      display: flex; gap: 1.5rem; align-items: center;
+      z-index: 100;
+    }
+    .status-dot {
+      width: 8px; height: 8px; border-radius: 50%;
+      display: inline-block; margin-right: .3rem;
+    }
+    .dot-connected { background: var(--success); }
+    .dot-disconnected { background: #dc2626; }
+    .dot-connecting { background: #d97706; animation: pulse 1s infinite; }
+
+    /* ------------------------------------------------------------------ */
+    /* Modal (help)                                                         */
+    /* ------------------------------------------------------------------ */
+    .modal-backdrop {
+      position: fixed; inset: 0;
+      background: rgba(0,0,0,.5);
+      display: none; align-items: center; justify-content: center;
+      z-index: 200;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 1.5rem;
+      max-width: 420px; width: 90%;
+      box-shadow: var(--shadow);
+    }
+    .modal h2 { margin-bottom: .75rem; font-size: 1.1rem; }
+    .shortcut-list { list-style: none; display: flex; flex-direction: column; gap: .4rem; }
+    .shortcut-list li { display: flex; justify-content: space-between; font-size: .875rem; }
+    kbd {
+      background: var(--border); border-radius: 4px;
+      padding: .15rem .4rem; font-size: .8rem; font-family: monospace;
+    }
+    .modal-close { margin-top: 1rem; width: 100%; }
+
+    /* ------------------------------------------------------------------ */
+    /* Responsive                                                           */
+    /* ------------------------------------------------------------------ */
+    @media (max-width: 480px) {
+      .controls-row { flex-direction: column; align-items: flex-start; }
+      .slider-group input[type=range] { width: 80px; }
+    }
+  </style>
+</head>
+<body>
+
+<!-- ===================================================================== -->
+<!-- Header                                                                 -->
+<!-- ===================================================================== -->
+<header>
+  <div class="logo">Voicy <span>type to speak</span></div>
+  <div class="header-actions">
+    <div id="speaking-badge" class="speaking-badge" aria-live="polite">
+      <span class="dot"></span> 🔊 Speaking
+    </div>
+    <button class="btn-ghost" id="btn-theme" title="Toggle dark mode" aria-label="Toggle dark mode">🌙</button>
+    <button class="btn-ghost" id="btn-help" title="Keyboard shortcuts (?)" aria-label="Help">?</button>
+  </div>
+</header>
+
+<!-- ===================================================================== -->
+<!-- Main                                                                   -->
+<!-- ===================================================================== -->
+<main>
+
+  <!-- Error banner -->
+  <div id="error-banner" class="error-banner" role="alert"></div>
+
+  <!-- Compose card -->
+  <div class="card">
+    <div class="card-title">Type your message</div>
+    <div class="compose-row">
+      <textarea
+        id="text-input"
+        placeholder="Type here and press Enter to speak… (Shift+Enter for new line)"
+        autofocus
+        aria-label="Text to speak"
+      ></textarea>
+      <div class="compose-actions">
+        <button class="btn-primary" id="btn-send" title="Send (Enter / Ctrl+Enter)">▶ Send</button>
+        <button class="btn-stop"    id="btn-stop" title="Stop speech (Esc)">■ Stop</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Controls card -->
+  <div class="card">
+    <div class="card-title">Voice settings</div>
+    <div class="controls-row">
+      <div>
+        <label for="voice-select">Voice</label><br/>
+        <select id="voice-select" aria-label="Select voice"></select>
+      </div>
+      <div class="slider-group">
+        <label for="rate-slider">Speed</label>
+        <input type="range" id="rate-slider" min="-50" max="100" value="0" step="5" aria-label="Speed" />
+        <span class="slider-val" id="rate-val">+0%</span>
+      </div>
+      <div class="slider-group">
+        <label for="pitch-slider">Pitch</label>
+        <input type="range" id="pitch-slider" min="-10" max="10" value="0" step="1" aria-label="Pitch" />
+        <span class="slider-val" id="pitch-val">+0Hz</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Quick phrases card -->
+  <div class="card">
+    <div class="card-title">Quick phrases <small style="font-weight:400;text-transform:none;">(keys 1–6)</small></div>
+    <div class="phrases-row" id="phrases-row">
+      <span style="color:var(--text-muted);font-size:.8rem;">Loading…</span>
+    </div>
+  </div>
+
+  <!-- Latency card -->
+  <div class="card">
+    <div class="card-title">Recent latency <small style="font-weight:400;text-transform:none;">(auto-refreshes every 10s)</small></div>
+    <div class="latency-table-wrap">
+      <table id="latency-table">
+        <thead>
+          <tr><th>Time</th><th>Engine</th><th>Latency (ms)</th></tr>
+        </thead>
+        <tbody id="latency-tbody">
+          <tr><td colspan="3" style="color:var(--text-muted)">No data yet.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+</main>
+
+<!-- ===================================================================== -->
+<!-- Footer / status bar                                                    -->
+<!-- ===================================================================== -->
+<footer>
+  <span>
+    <span id="ws-dot" class="status-dot dot-connecting"></span>
+    <span id="ws-status">Connecting…</span>
+  </span>
+  <span>Engine: <strong id="status-engine">—</strong></span>
+  <span>Device: <strong id="status-device">—</strong></span>
+</footer>
+
+<!-- ===================================================================== -->
+<!-- Help modal                                                             -->
+<!-- ===================================================================== -->
+<div id="help-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="help-title">
+  <div class="modal">
+    <h2 id="help-title">⌨️ Keyboard shortcuts</h2>
+    <ul class="shortcut-list">
+      <li><span>Send text</span>           <kbd>Enter</kbd></li>
+      <li><span>Send text</span>           <kbd>Ctrl+Enter</kbd></li>
+      <li><span>Stop speech</span>         <kbd>Esc</kbd></li>
+      <li><span>Quick phrase 1–6</span>    <kbd>1</kbd>–<kbd>6</kbd></li>
+      <li><span>Show this help</span>      <kbd>?</kbd></li>
+    </ul>
+    <button class="btn-primary modal-close" id="btn-modal-close">Close</button>
+  </div>
+</div>
+
+<!-- ===================================================================== -->
+<!-- JavaScript                                                             -->
+<!-- ===================================================================== -->
+<script>
+(function () {
+  'use strict';
+
+  // -----------------------------------------------------------------------
+  // DOM refs
+  // -----------------------------------------------------------------------
+  const textInput      = document.getElementById('text-input');
+  const btnSend        = document.getElementById('btn-send');
+  const btnStop        = document.getElementById('btn-stop');
+  const btnTheme       = document.getElementById('btn-theme');
+  const btnHelp        = document.getElementById('btn-help');
+  const speakingBadge  = document.getElementById('speaking-badge');
+  const errorBanner    = document.getElementById('error-banner');
+  const voiceSelect    = document.getElementById('voice-select');
+  const rateSlider     = document.getElementById('rate-slider');
+  const rateVal        = document.getElementById('rate-val');
+  const pitchSlider    = document.getElementById('pitch-slider');
+  const pitchVal       = document.getElementById('pitch-val');
+  const phrasesRow     = document.getElementById('phrases-row');
+  const latencyTbody   = document.getElementById('latency-tbody');
+  const wsDot          = document.getElementById('ws-dot');
+  const wsStatus       = document.getElementById('ws-status');
+  const statusEngine   = document.getElementById('status-engine');
+  const statusDevice   = document.getElementById('status-device');
+  const helpModal      = document.getElementById('help-modal');
+  const btnModalClose  = document.getElementById('btn-modal-close');
+
+  // -----------------------------------------------------------------------
+  // Dark mode
+  // -----------------------------------------------------------------------
+  const savedTheme = localStorage.getItem('voicy-theme') || 'light';
+  document.documentElement.setAttribute('data-theme', savedTheme);
+  btnTheme.textContent = savedTheme === 'dark' ? '☀️' : '🌙';
+
+  btnTheme.addEventListener('click', () => {
+    const current = document.documentElement.getAttribute('data-theme');
+    const next = current === 'dark' ? 'light' : 'dark';
+    document.documentElement.setAttribute('data-theme', next);
+    localStorage.setItem('voicy-theme', next);
+    btnTheme.textContent = next === 'dark' ? '☀️' : '🌙';
+  });
+
+  // -----------------------------------------------------------------------
+  // Slider labels
+  // -----------------------------------------------------------------------
+  rateSlider.addEventListener('input', () => {
+    const v = parseInt(rateSlider.value, 10);
+    rateVal.textContent = (v >= 0 ? '+' : '') + v + '%';
+  });
+  pitchSlider.addEventListener('input', () => {
+    const v = parseInt(pitchSlider.value, 10);
+    pitchVal.textContent = (v >= 0 ? '+' : '') + v + 'Hz';
+  });
+
+  function getRateStr() {
+    const v = parseInt(rateSlider.value, 10);
+    return (v >= 0 ? '+' : '') + v + '%';
+  }
+  function getPitchStr() {
+    const v = parseInt(pitchSlider.value, 10);
+    return (v >= 0 ? '+' : '') + v + 'Hz';
+  }
+
+  // -----------------------------------------------------------------------
+  // Error banner
+  // -----------------------------------------------------------------------
+  let errorTimer = null;
+  function showError(msg) {
+    errorBanner.textContent = '⚠️ ' + msg;
+    errorBanner.classList.add('visible');
+    if (errorTimer) clearTimeout(errorTimer);
+    errorTimer = setTimeout(() => errorBanner.classList.remove('visible'), 5000);
+  }
+
+  // -----------------------------------------------------------------------
+  // Speaking indicator
+  // -----------------------------------------------------------------------
+  function setSpeaking(active) {
+    speakingBadge.classList.toggle('visible', active);
+  }
+
+  // -----------------------------------------------------------------------
+  // WebSocket
+  // -----------------------------------------------------------------------
+  let ws = null;
+  let wsReady = false;
+
+  function connectWS() {
+    wsStatus.textContent = 'Connecting…';
+    wsDot.className = 'status-dot dot-connecting';
+
+    ws = new WebSocket('ws://localhost:8000/ws');
+
+    ws.addEventListener('open', () => {
+      wsReady = true;
+      wsStatus.textContent = 'Connected';
+      wsDot.className = 'status-dot dot-connected';
+    });
+
+    ws.addEventListener('message', (event) => {
+      let msg;
+      try { msg = JSON.parse(event.data); } catch { return; }
+
+      if (msg.type === 'speaking') {
+        setSpeaking(msg.status === 'start');
+      } else if (msg.type === 'error') {
+        showError(msg.message || 'Unknown error');
+        setSpeaking(false);
+      } else if (msg.type === 'latency') {
+        // Refresh latency table on next tick
+        setTimeout(loadLatency, 500);
+      }
+    });
+
+    ws.addEventListener('close', () => {
+      wsReady = false;
+      wsStatus.textContent = 'Disconnected — reconnecting in 3s…';
+      wsDot.className = 'status-dot dot-disconnected';
+      setSpeaking(false);
+      setTimeout(connectWS, 3000);
+    });
+
+    ws.addEventListener('error', () => {
+      ws.close();
+    });
+  }
+
+  connectWS();
+
+  // -----------------------------------------------------------------------
+  // Send text
+  // -----------------------------------------------------------------------
+  function sendText(text) {
+    text = text.trim();
+    if (!text) return;
+    if (!wsReady) { showError('WebSocket not connected — retrying…'); return; }
+
+    const msg = {
+      text,
+      voice: voiceSelect.value || 'en-US-GuyNeural',
+      rate:  getRateStr(),
+      pitch: getPitchStr(),
+    };
+    ws.send(JSON.stringify(msg));
+    textInput.value = '';
+    textInput.focus();
+  }
+
+  btnSend.addEventListener('click', () => sendText(textInput.value));
+
+  textInput.addEventListener('keydown', (e) => {
+    if ((e.key === 'Enter' && !e.shiftKey) || (e.key === 'Enter' && e.ctrlKey)) {
+      e.preventDefault();
+      sendText(textInput.value);
+    }
+  });
+
+  // -----------------------------------------------------------------------
+  // Stop
+  // -----------------------------------------------------------------------
+  async function stopSpeech() {
+    setSpeaking(false);
+    // Signal server via REST
+    try {
+      await fetch('/api/stop', { method: 'POST' });
+    } catch { /* ignore */ }
+    // Also send via WS (belt-and-suspenders)
+    if (wsReady) {
+      ws.send(JSON.stringify({ text: '', voice: voiceSelect.value || 'en-US-GuyNeural', rate: getRateStr(), pitch: getPitchStr() }));
+    }
+  }
+
+  btnStop.addEventListener('click', stopSpeech);
+
+  // -----------------------------------------------------------------------
+  // Global keyboard shortcuts
+  // -----------------------------------------------------------------------
+  document.addEventListener('keydown', (e) => {
+    // Don't fire when typing in textarea
+    const inTextarea = document.activeElement === textInput;
+
+    if (e.key === 'Escape') { stopSpeech(); return; }
+    if (e.key === '?' && !inTextarea) { showHelp(); return; }
+
+    // 1–6 quick phrase hotkeys
+    if (!inTextarea && e.key >= '1' && e.key <= '6') {
+      const idx = parseInt(e.key, 10) - 1;
+      triggerPhrase(idx);
+      return;
+    }
+  });
+
+  // -----------------------------------------------------------------------
+  // Status / voices
+  // -----------------------------------------------------------------------
+  async function loadStatus() {
+    try {
+      const res = await fetch('/api/status');
+      if (!res.ok) return;
+      const data = await res.json();
+      statusEngine.textContent = data.tts_engine || '—';
+      statusDevice.textContent = data.audio_device || '—';
+
+      // Populate voice dropdown
+      const voices = data.voices || {};
+      voiceSelect.innerHTML = '';
+      for (const [id, label] of Object.entries(voices)) {
+        const opt = document.createElement('option');
+        opt.value = id;
+        opt.textContent = label;
+        voiceSelect.appendChild(opt);
+      }
+    } catch { /* ignore */ }
+  }
+  loadStatus();
+
+  // -----------------------------------------------------------------------
+  // Quick phrases
+  // -----------------------------------------------------------------------
+  let phraseList = [];
+
+  async function loadPhrases() {
+    try {
+      const res = await fetch('/api/phrases');
+      if (!res.ok) return;
+      const data = await res.json();
+      phraseList = data.phrases || [];
+      renderPhrases();
+    } catch { /* ignore */ }
+  }
+
+  function renderPhrases() {
+    phrasesRow.innerHTML = '';
+    phraseList.forEach((phrase, idx) => {
+      const btn = document.createElement('button');
+      btn.className = 'btn-phrase';
+      const kbdNum = idx < 6 ? `<span class="kbd">${idx + 1}</span>` : '';
+      btn.innerHTML = kbdNum + escapeHtml(phrase);
+      btn.title = `Quick phrase ${idx + 1}: ${phrase}`;
+      btn.addEventListener('click', () => sendText(phrase));
+      phrasesRow.appendChild(btn);
+    });
+    if (phraseList.length === 0) {
+      phrasesRow.innerHTML = '<span style="color:var(--text-muted);font-size:.8rem;">No phrases configured.</span>';
+    }
+  }
+
+  function triggerPhrase(idx) {
+    if (idx >= 0 && idx < phraseList.length) {
+      sendText(phraseList[idx]);
+    }
+  }
+
+  loadPhrases();
+
+  // -----------------------------------------------------------------------
+  // Latency table
+  // -----------------------------------------------------------------------
+  async function loadLatency() {
+    try {
+      const res = await fetch('/api/latency');
+      if (!res.ok) return;
+      const data = await res.json();
+      const rows = (data.measurements || []).slice(0, 5);
+      if (rows.length === 0) {
+        latencyTbody.innerHTML = '<tr><td colspan="3" style="color:var(--text-muted)">No data yet.</td></tr>';
+        return;
+      }
+      latencyTbody.innerHTML = rows.map(row => {
+        const ts = row.timestamp ? row.timestamp.replace('T', ' ').substring(0, 19) : '—';
+        const ms = typeof row.latency_ms === 'number' ? row.latency_ms.toFixed(0) : '—';
+        const msClass = row.latency_ms < 500 ? 'latency-good' : row.latency_ms < 1500 ? 'latency-warn' : 'latency-bad';
+        return `<tr>
+          <td>${escapeHtml(ts)}</td>
+          <td>${escapeHtml(row.tts_engine || '—')}</td>
+          <td class="${msClass}">${ms}</td>
+        </tr>`;
+      }).join('');
+    } catch { /* ignore */ }
+  }
+
+  loadLatency();
+  setInterval(loadLatency, 10000);
+
+  // -----------------------------------------------------------------------
+  // Help modal
+  // -----------------------------------------------------------------------
+  function showHelp() { helpModal.classList.add('open'); }
+  function hideHelp() { helpModal.classList.remove('open'); }
+
+  btnHelp.addEventListener('click', showHelp);
+  btnModalClose.addEventListener('click', hideHelp);
+  helpModal.addEventListener('click', (e) => { if (e.target === helpModal) hideHelp(); });
+
+  // -----------------------------------------------------------------------
+  // Utility
+  // -----------------------------------------------------------------------
+  function escapeHtml(str) {
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+})();
+</script>
+</body>
+</html>

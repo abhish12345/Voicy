@@ -1,0 +1,253 @@
+"""
+main.py - FastAPI application for Voicy Type-to-Speak.
+
+Pipeline:
+  Browser → WebSocket /ws → chunker → TTS engine → audio output → virtual mic
+"""
+
+import asyncio
+import json
+import logging
+import time
+import uuid
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+
+import audio_output
+import chunker
+import latency_tracker
+from tts_engine import VOICES, TTSError, synthesize
+
+logger = logging.getLogger(__name__)
+logging.basicConfig(level=logging.INFO)
+
+# ---------------------------------------------------------------------------
+# Paths
+# ---------------------------------------------------------------------------
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+FRONTEND_DIR = BASE_DIR / "frontend"
+CONFIG_DIR = BASE_DIR / "config"
+QUICK_PHRASES_FILE = CONFIG_DIR / "quick_phrases.json"
+
+# ---------------------------------------------------------------------------
+# Global mutable state (single-process, single-user MVP)
+# ---------------------------------------------------------------------------
+
+current_stop_event: asyncio.Event = asyncio.Event()
+current_task: asyncio.Task | None = None
+virtual_device_index: int | None = None
+virtual_device_name: str = "default speakers"
+active_tts_engine: str = "edge-tts"
+quick_phrases: list[str] = []
+
+
+# ---------------------------------------------------------------------------
+# Lifespan
+# ---------------------------------------------------------------------------
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    global virtual_device_index, virtual_device_name, quick_phrases
+
+    # Init DB
+    await latency_tracker.init_db()
+    logger.info("Latency DB initialised.")
+
+    # Detect virtual microphone
+    virtual_device_index, virtual_device_name = audio_output.detect_virtual_device()
+    logger.info("Audio device: %s (index=%s)", virtual_device_name, virtual_device_index)
+
+    # Load quick phrases
+    if QUICK_PHRASES_FILE.exists():
+        with open(QUICK_PHRASES_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+            quick_phrases = data.get("phrases", [])
+    logger.info("Quick phrases loaded: %d", len(quick_phrases))
+
+    yield
+
+
+# ---------------------------------------------------------------------------
+# App
+# ---------------------------------------------------------------------------
+
+app = FastAPI(title="Voicy Type-to-Speak", lifespan=lifespan)
+
+# Serve frontend static files
+if FRONTEND_DIR.exists():
+    app.mount("/static", StaticFiles(directory=str(FRONTEND_DIR)), name="static")
+
+
+# ---------------------------------------------------------------------------
+# REST endpoints
+# ---------------------------------------------------------------------------
+
+@app.get("/")
+async def serve_index():
+    index_path = FRONTEND_DIR / "index.html"
+    if index_path.exists():
+        return FileResponse(str(index_path))
+    return JSONResponse({"error": "Frontend not found."}, status_code=404)
+
+
+@app.get("/api/status")
+async def api_status():
+    return {
+        "status": "ok",
+        "tts_engine": active_tts_engine,
+        "audio_device": virtual_device_name,
+        "voices": VOICES,
+    }
+
+
+@app.get("/api/latency")
+async def api_latency():
+    rows = await latency_tracker.get_last_n(20)
+    return {"measurements": rows}
+
+
+@app.post("/api/stop")
+async def api_stop():
+    global current_stop_event, current_task
+    current_stop_event.set()
+    await audio_output.stop_playback()
+    if current_task and not current_task.done():
+        current_task.cancel()
+    return {"stopped": True}
+
+
+@app.get("/api/phrases")
+async def api_phrases():
+    return {"phrases": quick_phrases}
+
+
+# ---------------------------------------------------------------------------
+# WebSocket endpoint
+# ---------------------------------------------------------------------------
+
+@app.websocket("/ws")
+async def websocket_endpoint(websocket: WebSocket):
+    global current_stop_event, current_task, active_tts_engine
+
+    await websocket.accept()
+    session_id = str(uuid.uuid4())
+    logger.info("WebSocket connected: session=%s", session_id)
+
+    try:
+        while True:
+            raw = await websocket.receive_text()
+
+            # --- Parse incoming message ---
+            try:
+                payload = json.loads(raw)
+            except json.JSONDecodeError:
+                await websocket.send_text(
+                    json.dumps({"type": "error", "message": "Invalid JSON."})
+                )
+                continue
+
+            text = payload.get("text", "").strip()
+            voice = payload.get("voice", "en-US-GuyNeural")
+            rate = payload.get("rate", "+0%")
+            pitch = payload.get("pitch", "+0Hz")
+
+            if not text:
+                continue
+
+            # --- Cancel any currently playing speech ---
+            current_stop_event.set()
+            if current_task and not current_task.done():
+                current_task.cancel()
+                try:
+                    await asyncio.wait_for(asyncio.shield(current_task), timeout=0.3)
+                except (asyncio.TimeoutError, asyncio.CancelledError):
+                    pass
+            await audio_output.stop_playback()
+
+            # Fresh stop event for this utterance
+            current_stop_event = asyncio.Event()
+            stop_event = current_stop_event
+
+            ws_received_at = time.monotonic()
+
+            # Split into speakable chunks
+            chunks = chunker.chunk_text(text)
+            if not chunks:
+                continue
+
+            await websocket.send_text(
+                json.dumps({"type": "speaking", "status": "start"})
+            )
+
+            # Mutable containers so the nested coroutine can write state back.
+            state: dict = {"first_audio_at": None, "engine_used": "edge-tts"}
+
+            async def speak_all_chunks():
+                for chunk in chunks:
+                    if stop_event.is_set():
+                        break
+
+                    try:
+                        audio_bytes, engine_name = await synthesize(
+                            chunk, voice=voice, rate=rate, pitch=pitch
+                        )
+                        state["engine_used"] = engine_name
+                    except TTSError as exc:
+                        await websocket.send_text(
+                            json.dumps({"type": "error", "message": str(exc)})
+                        )
+                        return
+
+                    if stop_event.is_set():
+                        break
+
+                    if state["first_audio_at"] is None:
+                        state["first_audio_at"] = time.monotonic()
+                        latency_ms = (state["first_audio_at"] - ws_received_at) * 1000
+                        await websocket.send_text(
+                            json.dumps({"type": "latency", "ms": round(latency_ms, 1)})
+                        )
+
+                    await audio_output.play_audio_bytes(
+                        audio_bytes, virtual_device_index, stop_event
+                    )
+
+                await websocket.send_text(
+                    json.dumps({"type": "speaking", "status": "done"})
+                )
+
+                if state["first_audio_at"] is not None:
+                    await latency_tracker.record(
+                        session_id, ws_received_at, state["first_audio_at"], state["engine_used"]
+                    )
+
+            current_task = asyncio.create_task(speak_all_chunks())
+            try:
+                await current_task
+            except asyncio.CancelledError:
+                await websocket.send_text(
+                    json.dumps({"type": "speaking", "status": "done"})
+                )
+
+            # Update global engine tracker after the task finishes
+            active_tts_engine = state["engine_used"]
+
+    except WebSocketDisconnect:
+        logger.info("WebSocket disconnected: session=%s", session_id)
+        current_stop_event.set()
+        if current_task and not current_task.done():
+            current_task.cancel()
+        await audio_output.stop_playback()
+    except Exception as exc:
+        logger.error("WebSocket error: %s", exc)
+        try:
+            await websocket.send_text(
+                json.dumps({"type": "error", "message": "Internal server error."})
+            )
+        except Exception:
+            pass
