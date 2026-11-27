@@ -5,12 +5,15 @@ Records the time from WebSocket message receipt to first audio output
 so users can see how responsive the pipeline is.
 """
 
+import os
 import time
 import datetime
 import aiosqlite
 from typing import List, Dict, Any
 
-DB_PATH = r"c:\Users\abhishek\Documents\voicy_project\voicy_latency.db"
+# Store the DB next to this file (backend/), or override with VOICY_DB_PATH env var.
+_HERE = os.path.dirname(os.path.abspath(__file__))
+DB_PATH = os.environ.get("VOICY_DB_PATH", os.path.join(_HERE, "voicy_latency.db"))
 
 
 async def init_db() -> None:
