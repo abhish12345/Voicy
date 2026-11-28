@@ -443,12 +443,41 @@
       width: 110px; cursor: pointer; accent-color: var(--accent);
       height: 4px;
       -webkit-appearance: none;
+      appearance: none;
       border-radius: 2px;
       outline: none;
+      background: rgba(109,40,217,0.25);
+    }
+    [data-theme="light"] .slider-group input[type=range] {
+      background: rgba(109,40,217,0.3);
+    }
+    .slider-group input[type=range]::-webkit-slider-runnable-track {
+      height: 4px;
+      border-radius: 2px;
+      background: rgba(109,40,217,0.25);
+    }
+    [data-theme="light"] .slider-group input[type=range]::-webkit-slider-runnable-track {
+      background: rgba(109,40,217,0.35);
+    }
+    .slider-group input[type=range]::-moz-range-track {
+      height: 4px;
+      border-radius: 2px;
+      background: rgba(109,40,217,0.3);
+      border: none;
     }
     .slider-group input[type=range]::-webkit-slider-thumb {
       -webkit-appearance: none;
+      appearance: none;
       width: 18px; height: 18px;
+      border-radius: 50%;
+      background: linear-gradient(135deg, var(--accent-1), var(--accent-2));
+      cursor: pointer;
+      box-shadow: 0 0 6px rgba(109,40,217,.5);
+      border: 2px solid #fff;
+      margin-top: -7px;
+    }
+    .slider-group input[type=range]::-moz-range-thumb {
+      width: 16px; height: 16px;
       border-radius: 50%;
       background: linear-gradient(135deg, var(--accent-1), var(--accent-2));
       cursor: pointer;
