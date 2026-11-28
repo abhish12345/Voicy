@@ -147,6 +147,9 @@ async def websocket_endpoint(websocket: WebSocket):
     session_id = str(uuid.uuid4())
     logger.info("WebSocket connected: session=%s", session_id)
 
+    # Tracks when the most recent text message arrived; used by latency_report handler.
+    session_ws_received_at: float = time.monotonic()
+
     try:
         while True:
             raw = await websocket.receive_text()
@@ -158,6 +161,16 @@ async def websocket_endpoint(websocket: WebSocket):
                 await websocket.send_text(
                     json.dumps({"type": "error", "message": "Invalid JSON."})
                 )
+                continue
+
+            msg_type = payload.get("type", "")
+
+            # Handle latency reports from browser TTS mode
+            if msg_type == "latency_report":
+                ms = payload.get("ms")
+                if isinstance(ms, (int, float)) and ms > 0:
+                    t = session_ws_received_at if session_ws_received_at else time.monotonic()
+                    await latency_tracker.record(session_id, t, t + ms / 1000, "browser-tts")
                 continue
 
             text = payload.get("text", "").strip()
@@ -183,6 +196,7 @@ async def websocket_endpoint(websocket: WebSocket):
             stop_event = current_stop_event
 
             ws_received_at = time.monotonic()
+            session_ws_received_at = ws_received_at
 
             # Split into speakable chunks
             chunks = chunker.chunk_text(text)

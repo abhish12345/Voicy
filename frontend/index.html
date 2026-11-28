@@ -610,6 +610,15 @@
         const matched = voices.find(v => v.name === selectedVoice);
         if (matched) utt.voice = matched;
         window.speechSynthesis.speak(utt);
+
+        // Report latency to server on first speak message per utterance
+        if (!window._voicyLatencyReported && window._voicySendTs) {
+          window._voicyLatencyReported = true;
+          const latencyMs = Date.now() - window._voicySendTs;
+          ws.send(JSON.stringify({ type: 'latency_report', ms: latencyMs }));
+          // Refresh the latency table shortly after the record is stored
+          setTimeout(loadLatency, 800);
+        }
       } else if (msg.type === 'speaking') {
         setSpeaking(msg.status === 'start');
       } else if (msg.type === 'error') {
@@ -650,6 +659,8 @@
       rate:  getRateStr(),
       pitch: getPitchStr(),
     };
+    window._voicySendTs = Date.now();
+    window._voicyLatencyReported = false;
     ws.send(JSON.stringify(msg));
     textInput.value = '';
     textInput.focus();

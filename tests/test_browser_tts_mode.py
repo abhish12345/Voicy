@@ -187,3 +187,124 @@ def test_browser_tts_mode_chunking():
     speak_msgs = [m for m in received if m.get('type') == 'speak']
     assert len(speak_msgs) > 1, \
         f'Expected multiple speak chunks for multi-sentence text, got {len(speak_msgs)}: {speak_msgs}'
+
+
+# ---------------------------------------------------------------------------
+# 4. latency_report WebSocket message triggers latency_tracker.record
+# ---------------------------------------------------------------------------
+
+def test_latency_report_calls_latency_tracker():
+    """
+    When the client sends {"type": "latency_report", "ms": 350} over WebSocket
+    while in browser TTS mode, the server must call latency_tracker.record
+    with engine='browser-tts'.  A missing or non-positive ms value must NOT
+    trigger a record call.
+    """
+    with patch('audio_output.detect_virtual_device', return_value=(None, 'default speakers')), \
+         patch('audio_output.has_virtual_mic', return_value=False), \
+         patch('latency_tracker.init_db', new_callable=AsyncMock), \
+         patch('latency_tracker.record', new_callable=AsyncMock) as mock_record, \
+         patch.dict('sys.modules', {
+             'sounddevice': MagicMock(),
+             'pydub': MagicMock(),
+             'numpy': MagicMock(),
+         }):
+        import main as main_module
+        importlib.reload(main_module)
+        main_module.BROWSER_TTS_MODE = True
+
+        with patch.object(main_module.audio_output, 'stop_playback', new_callable=AsyncMock), \
+             patch.object(main_module, 'latency_tracker') as mock_lt:
+            mock_lt.record = AsyncMock()
+            mock_lt.init_db = AsyncMock()
+
+            from starlette.testclient import TestClient
+
+            with TestClient(main_module.app) as client:
+                with client.websocket_connect('/ws') as ws:
+                    # First send a text message so session_ws_received_at is set
+                    ws.send_json({
+                        'text': 'Hello.',
+                        'voice': 'en-US-GuyNeural',
+                        'rate': '+0%',
+                        'pitch': '+0Hz',
+                    })
+                    # Drain speak/speaking messages
+                    for _ in range(10):
+                        try:
+                            msg = ws.receive_json()
+                            if msg.get('type') == 'speaking' and msg.get('status') == 'done':
+                                break
+                        except Exception:
+                            break
+
+                    # Now send a valid latency_report
+                    ws.send_json({'type': 'latency_report', 'ms': 350})
+
+                    # Send a second text message to flush the loop past the report
+                    # (the server will continue the while loop after handling the report)
+                    ws.send_json({
+                        'text': 'Flush.',
+                        'voice': 'en-US-GuyNeural',
+                        'rate': '+0%',
+                        'pitch': '+0Hz',
+                    })
+                    for _ in range(10):
+                        try:
+                            msg = ws.receive_json()
+                            if msg.get('type') == 'speaking' and msg.get('status') == 'done':
+                                break
+                        except Exception:
+                            break
+
+        # latency_tracker.record must have been called with engine='browser-tts'
+        calls = mock_lt.record.call_args_list
+        browser_tts_calls = [c for c in calls if c.args[-1] == 'browser-tts' or
+                              (c.kwargs.get('tts_engine') == 'browser-tts')]
+        assert len(browser_tts_calls) >= 1, \
+            f'Expected at least one record(engine="browser-tts") call, got: {calls}'
+
+        # Also verify invalid ms values are rejected: send ms=0 and ms=-5
+        with patch('audio_output.detect_virtual_device', return_value=(None, 'default speakers')), \
+             patch('audio_output.has_virtual_mic', return_value=False), \
+             patch('latency_tracker.init_db', new_callable=AsyncMock), \
+             patch('latency_tracker.record', new_callable=AsyncMock), \
+             patch.dict('sys.modules', {
+                 'sounddevice': MagicMock(),
+                 'pydub': MagicMock(),
+                 'numpy': MagicMock(),
+             }):
+            importlib.reload(main_module)
+            main_module.BROWSER_TTS_MODE = True
+
+            with patch.object(main_module.audio_output, 'stop_playback', new_callable=AsyncMock), \
+                 patch.object(main_module, 'latency_tracker') as mock_lt2:
+                mock_lt2.record = AsyncMock()
+                mock_lt2.init_db = AsyncMock()
+
+                from starlette.testclient import TestClient
+
+                with TestClient(main_module.app) as client:
+                    with client.websocket_connect('/ws') as ws:
+                        # Send zero ms — should NOT record
+                        ws.send_json({'type': 'latency_report', 'ms': 0})
+                        # Send negative ms — should NOT record
+                        ws.send_json({'type': 'latency_report', 'ms': -100})
+                        # Send missing ms — should NOT record
+                        ws.send_json({'type': 'latency_report'})
+                        # Flush
+                        ws.send_json({
+                            'text': 'Flush.',
+                            'voice': 'en-US-GuyNeural',
+                            'rate': '+0%',
+                            'pitch': '+0Hz',
+                        })
+                        for _ in range(10):
+                            try:
+                                msg = ws.receive_json()
+                                if msg.get('type') == 'speaking' and msg.get('status') == 'done':
+                                    break
+                            except Exception:
+                                break
+
+            mock_lt2.record.assert_not_called()

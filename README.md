@@ -9,11 +9,11 @@ Type a message in your browser and have it spoken aloud in a live Google Meet or
 ### Prerequisites
 
 - Python 3.11+
-- A virtual audio cable:
+- A virtual audio cable (**optional** — the tool auto-detects and falls back to browser TTS mode if none is found):
   - **Windows**: [VB-Cable](https://vb-audio.com/Cable/) (free)
   - **Mac**: [BlackHole](https://existential.audio/blackhole/)
   - **Linux**: PulseAudio virtual sink (`pactl load-module module-null-sink`)
-- In your Meet/Teams call, set the microphone input to the virtual cable device.
+- If a virtual cable is installed, set the microphone input in your Meet/Teams call to the virtual cable device. If not, share your browser tab with audio instead (the UI shows instructions).
 
 ### Start the server
 
