@@ -3,14 +3,53 @@ __pycache__/
 *.pyc
 *.pyo
 *.pyd
+*.pyd
 .venv/
 venv/
+env/
 *.egg-info/
 dist/
 build/
+
+# Environment / secrets
 .env
+.env.*
+*.env
+
+# Database
 *.db
+*.sqlite
+*.sqlite3
+
+# Test / coverage
 .pytest_cache/
 .mypy_cache/
 htmlcov/
 .coverage
+coverage.xml
+
+# IDE / editors
+.vscode/
+.idea/
+*.suo
+*.user
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Logs
+*.log
+logs/
+
+# Temp / audio scratch files
+*.mp3
+*.wav
+*.tmp
+
+# Agent artefacts (review docs, task reports)
+.agents/
