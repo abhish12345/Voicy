@@ -159,3 +159,19 @@ async def stop_playback() -> None:
         return
     loop = asyncio.get_event_loop()
     await loop.run_in_executor(None, sd.stop)
+
+
+# ---------------------------------------------------------------------------
+# Virtual mic presence check
+# ---------------------------------------------------------------------------
+
+def has_virtual_mic() -> bool:
+    """
+    Return True if a virtual audio device (VB-Cable, BlackHole, PulseAudio
+    virtual sink) is found on the current system; False otherwise.
+
+    Reuses detect_virtual_device() — a non-None device index means a virtual
+    mic is present.
+    """
+    device_index, _ = detect_virtual_device()
+    return device_index is not None

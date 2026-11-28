@@ -44,6 +44,7 @@ virtual_device_index: int | None = None
 virtual_device_name: str = "default speakers"
 active_tts_engine: str = "edge-tts"
 quick_phrases: list[str] = []
+BROWSER_TTS_MODE: bool = False  # set during lifespan startup
 
 
 # ---------------------------------------------------------------------------
@@ -52,7 +53,7 @@ quick_phrases: list[str] = []
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global virtual_device_index, virtual_device_name, quick_phrases
+    global virtual_device_index, virtual_device_name, quick_phrases, BROWSER_TTS_MODE
 
     # Init DB
     await latency_tracker.init_db()
@@ -61,6 +62,13 @@ async def lifespan(app: FastAPI):
     # Detect virtual microphone
     virtual_device_index, virtual_device_name = audio_output.detect_virtual_device()
     logger.info("Audio device: %s (index=%s)", virtual_device_name, virtual_device_index)
+
+    # Determine operating mode
+    BROWSER_TTS_MODE = not audio_output.has_virtual_mic()
+    if BROWSER_TTS_MODE:
+        logger.info("No virtual mic found — running in browser TTS mode.")
+    else:
+        logger.info("Virtual mic found — running in server TTS mode.")
 
     # Load quick phrases
     if QUICK_PHRASES_FILE.exists():
@@ -102,6 +110,7 @@ async def api_status():
         "tts_engine": active_tts_engine,
         "audio_device": virtual_device_name,
         "voices": VOICES,
+        "browser_tts_mode": BROWSER_TTS_MODE,
     }
 
 
@@ -187,44 +196,58 @@ async def websocket_endpoint(websocket: WebSocket):
             # Mutable containers so the nested coroutine can write state back.
             state: dict = {"first_audio_at": None, "engine_used": "edge-tts"}
 
-            async def speak_all_chunks():
-                for chunk in chunks:
-                    if stop_event.is_set():
-                        break
-
-                    try:
-                        audio_bytes, engine_name = await synthesize(
-                            chunk, voice=voice, rate=rate, pitch=pitch
-                        )
-                        state["engine_used"] = engine_name
-                    except TTSError as exc:
+            if BROWSER_TTS_MODE:
+                # Browser TTS mode: send text chunks to the client instead of
+                # synthesizing audio server-side.
+                async def speak_all_chunks():
+                    for chunk in chunks:
+                        if stop_event.is_set():
+                            break
                         await websocket.send_text(
-                            json.dumps({"type": "error", "message": str(exc)})
+                            json.dumps({"type": "speak", "text": chunk})
                         )
-                        return
+                    await websocket.send_text(
+                        json.dumps({"type": "speaking", "status": "done"})
+                    )
+            else:
+                async def speak_all_chunks():
+                    for chunk in chunks:
+                        if stop_event.is_set():
+                            break
 
-                    if stop_event.is_set():
-                        break
+                        try:
+                            audio_bytes, engine_name = await synthesize(
+                                chunk, voice=voice, rate=rate, pitch=pitch
+                            )
+                            state["engine_used"] = engine_name
+                        except TTSError as exc:
+                            await websocket.send_text(
+                                json.dumps({"type": "error", "message": str(exc)})
+                            )
+                            return
 
-                    if state["first_audio_at"] is None:
-                        state["first_audio_at"] = time.monotonic()
-                        latency_ms = (state["first_audio_at"] - ws_received_at) * 1000
-                        await websocket.send_text(
-                            json.dumps({"type": "latency", "ms": round(latency_ms, 1)})
+                        if stop_event.is_set():
+                            break
+
+                        if state["first_audio_at"] is None:
+                            state["first_audio_at"] = time.monotonic()
+                            latency_ms = (state["first_audio_at"] - ws_received_at) * 1000
+                            await websocket.send_text(
+                                json.dumps({"type": "latency", "ms": round(latency_ms, 1)})
+                            )
+
+                        await audio_output.play_audio_bytes(
+                            audio_bytes, virtual_device_index, stop_event
                         )
 
-                    await audio_output.play_audio_bytes(
-                        audio_bytes, virtual_device_index, stop_event
+                    await websocket.send_text(
+                        json.dumps({"type": "speaking", "status": "done"})
                     )
 
-                await websocket.send_text(
-                    json.dumps({"type": "speaking", "status": "done"})
-                )
-
-                if state["first_audio_at"] is not None:
-                    await latency_tracker.record(
-                        session_id, ws_received_at, state["first_audio_at"], state["engine_used"]
-                    )
+                    if state["first_audio_at"] is not None:
+                        await latency_tracker.record(
+                            session_id, ws_received_at, state["first_audio_at"], state["engine_used"]
+                        )
 
             current_task = asyncio.create_task(speak_all_chunks())
             try:

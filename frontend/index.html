@@ -297,6 +297,40 @@
       .controls-row { flex-direction: column; align-items: flex-start; }
       .slider-group input[type=range] { width: 80px; }
     }
+
+    /* ------------------------------------------------------------------ */
+    /* Browser TTS info banner                                             */
+    /* ------------------------------------------------------------------ */
+    .browser-tts-banner {
+      background: #fffbeb;
+      color: #92400e;
+      border: 1px solid #fbbf24;
+      border-radius: 8px;
+      padding: .6rem 1rem;
+      font-size: .875rem;
+      display: none;
+      align-items: center;
+      gap: .75rem;
+      flex-wrap: wrap;
+    }
+    [data-theme="dark"] .browser-tts-banner {
+      background: #3b2a00;
+      color: #fcd34d;
+      border-color: #d97706;
+    }
+    .browser-tts-banner.visible { display: flex; }
+    .browser-tts-banner .banner-text { flex: 1; min-width: 200px; }
+    .btn-share-info {
+      background: #d97706; color: #fff;
+      white-space: nowrap; flex-shrink: 0;
+    }
+    .btn-share-info:hover { background: #b45309; }
+
+    /* Sharing instructions modal extra styles */
+    .share-steps { margin-top: .75rem; }
+    .share-steps h3 { font-size: .9rem; margin: .75rem 0 .35rem; }
+    .share-steps ol { padding-left: 1.25rem; display: flex; flex-direction: column; gap: .25rem; }
+    .share-steps li { font-size: .85rem; }
   </style>
 </head>
 <body>
@@ -319,6 +353,12 @@
 <!-- Main                                                                   -->
 <!-- ===================================================================== -->
 <main>
+
+  <!-- Browser TTS mode banner (shown when no virtual mic is detected) -->
+  <div id="browser-tts-banner" class="browser-tts-banner" role="status">
+    <span class="banner-text">📢 No virtual mic detected. Share this tab with audio in Meet/Teams so others can hear you.</span>
+    <button class="btn-share-info" id="btn-share-info">How to share</button>
+  </div>
 
   <!-- Error banner -->
   <div id="error-banner" class="error-banner" role="alert"></div>
@@ -416,6 +456,36 @@
 </div>
 
 <!-- ===================================================================== -->
+<!-- Tab-sharing instructions modal (browser TTS mode)                      -->
+<!-- ===================================================================== -->
+<div id="share-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="share-title">
+  <div class="modal">
+    <h2 id="share-title">🖥️ Share tab audio in Meet / Teams</h2>
+    <div class="share-steps">
+      <h3>Chrome — Google Meet</h3>
+      <ol>
+        <li>Open or join a Google Meet call.</li>
+        <li>Click <strong>Present now</strong> (bottom bar).</li>
+        <li>Choose <strong>A Chrome tab</strong>.</li>
+        <li>Select this tab (<em>Voicy — Type to Speak</em>).</li>
+        <li>Check <strong>"Share tab audio"</strong>.</li>
+        <li>Click <strong>Share</strong>.</li>
+      </ol>
+      <h3>Edge — Microsoft Teams</h3>
+      <ol>
+        <li>Open or join a Microsoft Teams call.</li>
+        <li>Click <strong>Share content</strong> (toolbar).</li>
+        <li>Choose <strong>Window</strong>.</li>
+        <li>Select this browser window.</li>
+        <li>Check <strong>"Include system audio"</strong>.</li>
+        <li>Click <strong>Share</strong>.</li>
+      </ol>
+    </div>
+    <button class="btn-primary modal-close" id="btn-share-modal-close">Close</button>
+  </div>
+</div>
+
+<!-- ===================================================================== -->
 <!-- JavaScript                                                             -->
 <!-- ===================================================================== -->
 <script>
@@ -445,6 +515,15 @@
   const statusDevice   = document.getElementById('status-device');
   const helpModal      = document.getElementById('help-modal');
   const btnModalClose  = document.getElementById('btn-modal-close');
+  const browserTtsBanner  = document.getElementById('browser-tts-banner');
+  const btnShareInfo       = document.getElementById('btn-share-info');
+  const shareModal         = document.getElementById('share-modal');
+  const btnShareModalClose = document.getElementById('btn-share-modal-close');
+
+  // -----------------------------------------------------------------------
+  // Browser TTS mode flag (resolved after loadStatus)
+  // -----------------------------------------------------------------------
+  let browserTtsMode = false;
 
   // -----------------------------------------------------------------------
   // Dark mode
@@ -522,7 +601,16 @@
       let msg;
       try { msg = JSON.parse(event.data); } catch { return; }
 
-      if (msg.type === 'speaking') {
+      if (msg.type === 'speak') {
+        // Browser TTS mode: speak the chunk using SpeechSynthesis
+        const utt = new SpeechSynthesisUtterance(msg.text);
+        // Try to match the selected browser voice
+        const selectedVoice = voiceSelect.value;
+        const voices = window.speechSynthesis.getVoices();
+        const matched = voices.find(v => v.name === selectedVoice);
+        if (matched) utt.voice = matched;
+        window.speechSynthesis.speak(utt);
+      } else if (msg.type === 'speaking') {
         setSpeaking(msg.status === 'start');
       } else if (msg.type === 'error') {
         showError(msg.message || 'Unknown error');
@@ -581,6 +669,10 @@
   // -----------------------------------------------------------------------
   async function stopSpeech() {
     setSpeaking(false);
+    // Cancel browser TTS if active
+    if (window.speechSynthesis) {
+      window.speechSynthesis.cancel();
+    }
     // Signal server via REST
     try {
       await fetch('/api/stop', { method: 'POST' });
@@ -614,6 +706,18 @@
   // -----------------------------------------------------------------------
   // Status / voices
   // -----------------------------------------------------------------------
+  function populateBrowserVoices() {
+    const voices = window.speechSynthesis.getVoices();
+    if (voices.length === 0) return; // not ready yet — voiceschanged will fire
+    voiceSelect.innerHTML = '';
+    voices.forEach(v => {
+      const opt = document.createElement('option');
+      opt.value = v.name;
+      opt.textContent = v.name + (v.default ? ' (default)' : '');
+      voiceSelect.appendChild(opt);
+    });
+  }
+
   async function loadStatus() {
     try {
       const res = await fetch('/api/status');
@@ -622,14 +726,26 @@
       statusEngine.textContent = data.tts_engine || '—';
       statusDevice.textContent = data.audio_device || '—';
 
-      // Populate voice dropdown
-      const voices = data.voices || {};
-      voiceSelect.innerHTML = '';
-      for (const [id, label] of Object.entries(voices)) {
-        const opt = document.createElement('option');
-        opt.value = id;
-        opt.textContent = label;
-        voiceSelect.appendChild(opt);
+      browserTtsMode = !!data.browser_tts_mode;
+
+      if (browserTtsMode) {
+        // Show persistent info banner
+        browserTtsBanner.classList.add('visible');
+        // Populate voices from browser speech synthesis
+        if (window.speechSynthesis) {
+          populateBrowserVoices();
+          window.speechSynthesis.addEventListener('voiceschanged', populateBrowserVoices);
+        }
+      } else {
+        // Populate voice dropdown from server voice list
+        const voices = data.voices || {};
+        voiceSelect.innerHTML = '';
+        for (const [id, label] of Object.entries(voices)) {
+          const opt = document.createElement('option');
+          opt.value = id;
+          opt.textContent = label;
+          voiceSelect.appendChild(opt);
+        }
       }
     } catch { /* ignore */ }
   }
@@ -712,6 +828,16 @@
   btnHelp.addEventListener('click', showHelp);
   btnModalClose.addEventListener('click', hideHelp);
   helpModal.addEventListener('click', (e) => { if (e.target === helpModal) hideHelp(); });
+
+  // -----------------------------------------------------------------------
+  // Tab-sharing instructions modal
+  // -----------------------------------------------------------------------
+  function showShareModal() { shareModal.classList.add('open'); }
+  function hideShareModal() { shareModal.classList.remove('open'); }
+
+  btnShareInfo.addEventListener('click', showShareModal);
+  btnShareModalClose.addEventListener('click', hideShareModal);
+  shareModal.addEventListener('click', (e) => { if (e.target === shareModal) hideShareModal(); });
 
   // -----------------------------------------------------------------------
   // Utility

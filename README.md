@@ -66,7 +66,38 @@ Browser ──(GET /api/latency)──► SQLite voicy_latency.db
 
 ---
 
-## Design decisions
+## Dual-mode operation
+
+Voicy automatically detects whether a virtual audio cable is installed and selects the appropriate mode on startup.
+
+### Mode A — Virtual mic mode (VB-Cable / BlackHole present)
+
+The server detects a virtual audio device at startup (`audio_output.has_virtual_mic()` returns `True`). All TTS synthesis and audio playback happen server-side: edge-tts generates audio, sounddevice plays it to the CABLE Input device, and Meet/Teams picks it up as your microphone when you set your mic to CABLE Output.
+
+No change to the browser is needed in this mode; the UI works exactly as before.
+
+### Mode B — Browser TTS mode (no virtual mic found)
+
+When no virtual device is found (`has_virtual_mic()` returns `False`), the server sets `BROWSER_TTS_MODE = True` and reports `"browser_tts_mode": true` in `/api/status`.
+
+**Server behaviour:** Text chunking still runs (same `chunker.py` logic). Instead of synthesizing audio, the server sends each chunk back to the browser as a JSON WebSocket message: `{"type": "speak", "text": "chunk text here"}`. No edge-tts calls are made and no audio plays server-side.
+
+**Browser behaviour:** On page load the frontend fetches `/api/status`. When `browser_tts_mode` is `true`:
+
+- A persistent amber info banner appears: *"No virtual mic detected. Share this tab with audio in Meet/Teams so others can hear you."*
+- The banner contains a **How to share** button that opens a modal with step-by-step tab-audio-sharing instructions for Chrome (Google Meet) and Edge (Microsoft Teams).
+- Incoming `{"type":"speak","text":"..."}` WebSocket messages are spoken using `window.speechSynthesis`.
+- The voice selector is populated from `speechSynthesis.getVoices()` instead of the server voice list.
+- The Stop button also calls `speechSynthesis.cancel()`.
+
+**How to share tab audio in a call:**
+
+| Browser | Steps |
+|---|---|
+| Chrome (Meet) | Present now → A Chrome tab → select this tab → check *Share tab audio* → Share |
+| Edge (Teams) | Share content → Window → select this browser → check *Include system audio* → Share |
+
+---
 
 ### 1. edge-tts vs alternatives
 
