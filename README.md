@@ -4,6 +4,12 @@ Type a message in your browser and have it spoken aloud in a live Google Meet or
 
 ---
 
+## Live Demo
+
+▶️ [Watch the demo video](https://drive.google.com/file/d/1xC9AHJO-HjgdCKhKVK_jv5syDGYUw4Qm/view?usp=sharing)
+
+---
+
 ## How to run
 
 ### Prerequisites
