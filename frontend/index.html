@@ -1229,7 +1229,7 @@
         return;
       }
       latencyTbody.innerHTML = rows.map(row => {
-        const ts = row.timestamp ? row.timestamp.replace('T', ' ').substring(0, 19) : '—';
+        const ts = row.timestamp ? new Date(row.timestamp).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit', second:'2-digit'}) : '—';
         const ms = typeof row.latency_ms === 'number' ? row.latency_ms.toFixed(0) : '—';
         const msClass = row.latency_ms < 300 ? 'latency-good' : row.latency_ms < 700 ? 'latency-warn' : 'latency-bad';
         return `<tr>

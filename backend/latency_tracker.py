@@ -43,7 +43,7 @@ async def record(
 ) -> None:
     """Insert one latency measurement row."""
     latency_ms = (first_audio_at - ws_received_at) * 1000
-    timestamp = datetime.datetime.utcnow().isoformat()
+    timestamp = datetime.datetime.utcnow().isoformat() + "Z"
     async with aiosqlite.connect(DB_PATH) as db:
         await db.execute(
             """
