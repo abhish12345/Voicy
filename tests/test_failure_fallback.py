@@ -142,3 +142,35 @@ async def test_all_engines_fail():
         with patch.object(tts_engine, 'synthesize_pyttsx3', side_effect=failing_pyttsx3):
             with pytest.raises(tts_engine.TTSError):
                 await tts_engine.synthesize("Hello", timeout=0.5)
+
+
+# ---------------------------------------------------------------------------
+# 4. audio_output decodes WAV (pyttsx3) vs MP3 (edge-tts) properly
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_play_audio_bytes_detects_wav_vs_mp3():
+    """play_audio_bytes should pass format='wav' for RIFF headers and 'mp3' otherwise."""
+    from unittest.mock import patch, MagicMock
+    import audio_output
+
+    mock_seg = MagicMock()
+    mock_seg.get_array_of_samples.return_value = [0, 0]
+    mock_seg.sample_width = 2
+    mock_seg.channels = 1
+    mock_seg.frame_rate = 16000
+
+    with patch.object(audio_output, 'SOUNDDEVICE_AVAILABLE', True), \
+         patch.object(audio_output, 'NUMPY_AVAILABLE', True), \
+         patch.object(audio_output, 'PYDUB_AVAILABLE', True), \
+         patch.object(audio_output, 'sd') as mock_sd, \
+         patch.object(audio_output, 'AudioSegment') as mock_as:
+        mock_as.from_file.return_value = mock_seg
+        stop_evt = asyncio.Event()
+
+        await audio_output.play_audio_bytes(b"RIFF\x00\x00\x00\x00WAVE", None, stop_evt)
+        assert mock_as.from_file.call_args.kwargs["format"] == "wav"
+
+        await audio_output.play_audio_bytes(b"ID3\x03\x00\x00\x00", None, stop_evt)
+        assert mock_as.from_file.call_args.kwargs["format"] == "mp3"
+        assert mock_sd.play.call_count == 2

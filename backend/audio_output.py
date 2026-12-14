@@ -123,7 +123,8 @@ async def play_audio_bytes(
 
     def _decode_and_play() -> None:
         try:
-            seg = AudioSegment.from_file(io.BytesIO(audio_bytes), format="mp3")
+            audio_fmt = "wav" if audio_bytes[:4] == b"RIFF" else "mp3"
+            seg = AudioSegment.from_file(io.BytesIO(audio_bytes), format=audio_fmt)
             samples = np.array(seg.get_array_of_samples(), dtype=np.float32)
             # Normalize to [-1, 1]
             max_val = float(2 ** (seg.sample_width * 8 - 1))

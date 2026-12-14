@@ -127,16 +127,21 @@ def _translate_sync(text: str, target_lang: str) -> tuple[str, str]:
     if detected_base == target_base:
         return text, detected_lang
 
-    # --- Primary: MyMemoryTranslator ---
-    try:
-        source_locale = _MYMEMORY_CODES.get(detected_lang, "en-GB")
-        target_locale = _MYMEMORY_CODES.get(target_lang, _MYMEMORY_CODES["en"])
-        translated = _mymemory_translate(text, source_locale, target_locale)
-        if translated and translated.strip():
-            return translated, detected_lang
-    except Exception as exc:
-        logger.warning(
-            "MyMemory failed (target=%s): %s — trying Google fallback.", target_lang, exc
+    # --- Primary: MyMemoryTranslator (only when source locale is known) ---
+    source_locale = _MYMEMORY_CODES.get(detected_lang)
+    if source_locale:
+        try:
+            target_locale = _MYMEMORY_CODES.get(target_lang, _MYMEMORY_CODES["en"])
+            translated = _mymemory_translate(text, source_locale, target_locale)
+            if translated and translated.strip():
+                return translated, detected_lang
+        except Exception as exc:
+            logger.warning(
+                "MyMemory failed (target=%s): %s — trying Google fallback.", target_lang, exc
+            )
+    else:
+        logger.info(
+            "Detected language %r not in MyMemory map — using Google auto-detect.", detected_lang
         )
 
     # --- Fallback: GoogleTranslator ---

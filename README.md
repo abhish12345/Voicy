@@ -1,7 +1,7 @@
 # Voicy — Type-to-Speak Voice Tool
 
 ![License: MIT](https://img.shields.io/badge/License-MIT-purple.svg)
-![Tests](https://img.shields.io/badge/tests-23%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-28%20passing-brightgreen)
 ![Python](https://img.shields.io/badge/python-3.11%2B-blue)
 ![FastAPI](https://img.shields.io/badge/FastAPI-0.111%2B-teal)
 
@@ -27,7 +27,7 @@ Type a message in your browser and have it spoken aloud in a live Google Meet or
 - **Latency monitor** — logs Enter → first audio in SQLite, shown as live table + sparkline
 - **Graceful failure** — TTS timeout (5s), one retry, pyttsx3 offline fallback, clear UI error
 - **Dark/light mode** — glassmorphism UI, dark by default
-- **23 passing tests**
+- **28 passing tests**
 
 ---
 

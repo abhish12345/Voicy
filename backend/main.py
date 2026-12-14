@@ -264,6 +264,9 @@ async def websocket_endpoint(websocket: WebSocket):
 
             # Translate text if target language differs from detected source
             original_text = text
+            await websocket.send_text(
+                json.dumps({"type": "stage", "stage": "translating"})
+            )
             translated_text, detected_lang = await translator.translate(text, target_lang)
             if translated_text != original_text:
                 await websocket.send_text(
@@ -282,6 +285,9 @@ async def websocket_endpoint(websocket: WebSocket):
             if not chunks:
                 continue
 
+            await websocket.send_text(
+                json.dumps({"type": "stage", "stage": "synthesizing"})
+            )
             await websocket.send_text(
                 json.dumps({"type": "speaking", "status": "start"})
             )
@@ -325,6 +331,9 @@ async def websocket_endpoint(websocket: WebSocket):
                         if state["first_audio_at"] is None:
                             state["first_audio_at"] = time.monotonic()
                             latency_ms = (state["first_audio_at"] - ws_received_at) * 1000
+                            await websocket.send_text(
+                                json.dumps({"type": "stage", "stage": "speaking"})
+                            )
                             await websocket.send_text(
                                 json.dumps({"type": "latency", "ms": round(latency_ms, 1)})
                             )

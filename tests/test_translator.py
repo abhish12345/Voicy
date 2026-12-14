@@ -222,3 +222,25 @@ def test_get_supported_languages():
     for code, name in langs.items():
         assert isinstance(code, str) and code
         assert isinstance(name, str) and name
+
+
+@pytest.mark.asyncio
+async def test_unknown_detected_language_uses_google_auto():
+    """When langdetect returns an unsupported/unknown code, skip MyMemory and use Google auto-detect."""
+    import translator, importlib
+
+    mock_dt, mm_cls, mm_inst, g_cls, g_inst = _make_deep_translator_mock(
+        google_result="Hello world"
+    )
+    with patch.dict('sys.modules', {
+        'deep_translator': mock_dt,
+        'langdetect': MagicMock(detect=MagicMock(return_value="ko")),
+    }):
+        importlib.reload(translator)
+        result, detected = await translator.translate("안녕하세요", "en")
+
+    assert result == "Hello world"
+    assert detected == "ko"
+    mm_inst.translate.assert_not_called()
+    g_cls.assert_called_once_with(source="auto", target="en")
+    importlib.reload(translator)
