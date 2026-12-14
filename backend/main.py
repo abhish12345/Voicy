@@ -209,7 +209,7 @@ async def websocket_endpoint(websocket: WebSocket):
             # Translate text if source and target languages differ
             original_text = text
             translated_text = await translator.translate(text, source_lang, target_lang)
-            if source_lang != target_lang:
+            if translated_text != original_text:
                 await websocket.send_text(
                     json.dumps({
                         "type": "translated",

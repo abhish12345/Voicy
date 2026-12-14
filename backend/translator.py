@@ -41,11 +41,25 @@ except ImportError:
 
 
 def _translate_sync(text: str, source_lang: str, target_lang: str) -> str:
-    """Synchronous translation; run in a thread executor from the async wrapper."""
-    from deep_translator import GoogleTranslator  # type: ignore
+    """Synchronous translation; run in a thread executor from the async wrapper.
 
-    translator = GoogleTranslator(source=source_lang, target=target_lang)
-    return translator.translate(text)
+    Tries deep-translator (GoogleTranslator) first. If argostranslate is
+    installed and deep-translator fails, falls back to the offline engine.
+    """
+    try:
+        from deep_translator import GoogleTranslator  # type: ignore
+
+        gt = GoogleTranslator(source=source_lang, target=target_lang)
+        return gt.translate(text)
+    except Exception as exc:
+        if _ARGOS_AVAILABLE:
+            logger.info(
+                "deep-translator failed (%s); trying argostranslate offline fallback.", exc
+            )
+            translated = _argos_translate.translate(text, source_lang, target_lang)
+            if translated:
+                return translated
+        raise
 
 
 async def translate(text: str, source_lang: str, target_lang: str) -> str:

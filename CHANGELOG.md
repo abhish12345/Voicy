@@ -12,7 +12,7 @@ All notable changes to this project are documented here.
 - `backend/translator.py` with `deep-translator` (online) and optional `argostranslate` (offline) support
 - Translation preview box in the UI showing `Original → Translated` (fades after 4 s)
 - Language dropdowns (From / To) in the Voice Settings card, populated from `/api/languages`
-- `tests/test_translator.py` with 4 tests covering same-language no-op, mock translation call, failure fallback, and language list
+- `tests/test_translator.py` with 5 tests covering same-language no-op (English and non-English), mock translation call, failure fallback, and language list
 
 ---
 
