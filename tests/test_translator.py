@@ -1,217 +1,224 @@
 """
 test_translator.py - Tests for backend/translator.py
+
+Primary engine is now MyMemoryTranslator; GoogleTranslator is fallback only.
+Tests mock both engines via sys.modules patching.
 """
 
 import sys
 import os
 import asyncio
 import pytest
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch, MagicMock, call
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'backend'))
 
 
+def _make_deep_translator_mock(mymemory_result=None, mymemory_error=None,
+                                google_result=None, google_error=None):
+    """Build a mock deep_translator module with MyMemory and Google stubs."""
+    mm_instance = MagicMock()
+    if mymemory_error:
+        mm_instance.translate.side_effect = mymemory_error
+    else:
+        mm_instance.translate.return_value = mymemory_result or "translated"
+    mm_cls = MagicMock(return_value=mm_instance)
+
+    g_instance = MagicMock()
+    if google_error:
+        g_instance.translate.side_effect = google_error
+    else:
+        g_instance.translate.return_value = google_result or "translated"
+    g_cls = MagicMock(return_value=g_instance)
+
+    mock_module = MagicMock()
+    mock_module.MyMemoryTranslator = mm_cls
+    mock_module.GoogleTranslator = g_cls
+    return mock_module, mm_cls, mm_instance, g_cls, g_instance
+
+
 # ---------------------------------------------------------------------------
-# test_same_language_no_translation
+# 1. Same language — no translation call at all
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
 async def test_same_language_no_translation():
-    """When auto-detected language matches target, translate() returns the
-    original text without making any network call."""
-    import translator
-    import importlib
+    """When detected language matches target, original text is returned
+    without any network call."""
+    import translator, importlib
 
-    mock_detect = MagicMock(return_value="en")
-    mock_instance = MagicMock()
-    mock_instance.translate.return_value = "Hello world"
-    mock_cls = MagicMock(return_value=mock_instance)
-
+    mock_dt, mm_cls, mm_inst, g_cls, g_inst = _make_deep_translator_mock()
     with patch.dict('sys.modules', {
-        'deep_translator': MagicMock(GoogleTranslator=mock_cls),
-        'langdetect': MagicMock(detect=mock_detect),
+        'deep_translator': mock_dt,
+        'langdetect': MagicMock(detect=MagicMock(return_value="en")),
     }):
         importlib.reload(translator)
         result, detected = await translator.translate("Hello world", "en")
 
-    # Same language detected — original returned, GoogleTranslator.translate not called
     assert result == "Hello world"
+    mm_inst.translate.assert_not_called()
+    g_inst.translate.assert_not_called()
     importlib.reload(translator)
 
 
 @pytest.mark.asyncio
 async def test_same_language_no_translation_non_english():
     """Same-language short-circuit works for any language code."""
-    import translator
-    import importlib
+    import translator, importlib
 
-    mock_detect = MagicMock(return_value="es")
-    mock_instance = MagicMock()
-    mock_cls = MagicMock(return_value=mock_instance)
-
+    mock_dt, mm_cls, mm_inst, g_cls, g_inst = _make_deep_translator_mock()
     with patch.dict('sys.modules', {
-        'deep_translator': MagicMock(GoogleTranslator=mock_cls),
-        'langdetect': MagicMock(detect=mock_detect),
+        'deep_translator': mock_dt,
+        'langdetect': MagicMock(detect=MagicMock(return_value="es")),
     }):
         importlib.reload(translator)
         result, detected = await translator.translate("Hola mundo", "es")
 
     assert result == "Hola mundo"
+    mm_inst.translate.assert_not_called()
     importlib.reload(translator)
 
 
 # ---------------------------------------------------------------------------
-# test_translation_called_with_correct_args
+# 2. MyMemoryTranslator is called as primary engine
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
 async def test_translation_called_with_correct_args():
-    """GoogleTranslator is instantiated with the correct source/target and
-    .translate() is called with the original text."""
-    import translator
-    import importlib
+    """MyMemoryTranslator is called as the primary engine with locale codes."""
+    import translator, importlib
 
-    mock_detect = MagicMock(return_value="en")
-    mock_instance = MagicMock()
-    mock_instance.translate.return_value = "Hola mundo"
-    mock_cls = MagicMock(return_value=mock_instance)
-
+    mock_dt, mm_cls, mm_inst, g_cls, g_inst = _make_deep_translator_mock(
+        mymemory_result="Hola mundo"
+    )
     with patch.dict('sys.modules', {
-        'deep_translator': MagicMock(GoogleTranslator=mock_cls),
-        'langdetect': MagicMock(detect=mock_detect),
+        'deep_translator': mock_dt,
+        'langdetect': MagicMock(detect=MagicMock(return_value="en")),
     }):
         importlib.reload(translator)
         result, detected = await translator.translate("Hello world", "es")
 
-    mock_cls.assert_called_once_with(source="auto", target="es")
-    mock_instance.translate.assert_called_once_with("Hello world")
+    # MyMemory should be called with locale codes
+    mm_cls.assert_called_once_with(source="en-GB", target="es-ES")
+    mm_inst.translate.assert_called_once_with("Hello world")
     assert result == "Hola mundo"
-
+    # Google should NOT be called (MyMemory succeeded)
+    g_inst.translate.assert_not_called()
     importlib.reload(translator)
 
 
 # ---------------------------------------------------------------------------
-# test_auto_detect_called
+# 3. Auto-detect: source="auto" used for Google fallback
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
 async def test_auto_detect_called():
-    """GoogleTranslator is always called with source='auto', never a specific
-    language code."""
-    import translator
-    import importlib
+    """When MyMemory fails, Google fallback uses source='auto'."""
+    import translator, importlib
 
-    mock_detect = MagicMock(return_value="fr")
-    mock_instance = MagicMock()
-    mock_instance.translate.return_value = "Bonjour le monde"
-    mock_cls = MagicMock(return_value=mock_instance)
-
+    mock_dt, mm_cls, mm_inst, g_cls, g_inst = _make_deep_translator_mock(
+        mymemory_error=Exception("mymemory down"),
+        google_result="Bonjour le monde",
+    )
     with patch.dict('sys.modules', {
-        'deep_translator': MagicMock(GoogleTranslator=mock_cls),
-        'langdetect': MagicMock(detect=mock_detect),
+        'deep_translator': mock_dt,
+        'langdetect': MagicMock(detect=MagicMock(return_value="en")),
     }):
         importlib.reload(translator)
         result, detected = await translator.translate("Hello world", "fr")
 
-    # Detected fr == target fr → should short-circuit, no translation call
-    # Let's use a case where they differ
-    mock_cls.reset_mock()
-    mock_instance.reset_mock()
-    mock_detect2 = MagicMock(return_value="en")
-    mock_instance2 = MagicMock()
-    mock_instance2.translate.return_value = "Bonjour le monde"
-    mock_cls2 = MagicMock(return_value=mock_instance2)
-
-    with patch.dict('sys.modules', {
-        'deep_translator': MagicMock(GoogleTranslator=mock_cls2),
-        'langdetect': MagicMock(detect=mock_detect2),
-    }):
-        importlib.reload(translator)
-        result, detected = await translator.translate("Hello world", "fr")
-
-    # Must use source="auto", not source="en" or any specific code
-    call_kwargs = mock_cls2.call_args
-    assert call_kwargs is not None
-    assert call_kwargs.kwargs.get("source") == "auto" or call_kwargs.args[0] if call_kwargs.args else call_kwargs.kwargs.get("source") == "auto"
-    # Simpler check: keyword arg source="auto"
-    _, kwargs = mock_cls2.call_args
-    assert kwargs.get("source") == "auto"
-
+    # Google fallback must use source="auto"
+    g_cls.assert_called_once_with(source="auto", target="fr")
+    assert result == "Bonjour le monde"
     importlib.reload(translator)
 
 
 # ---------------------------------------------------------------------------
-# test_returns_detected_language
+# 4. Detected language returned in tuple
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
 async def test_returns_detected_language():
-    """The detected language code returned by langdetect is passed back in
-    the result tuple."""
-    import translator
-    import importlib
+    """The detected language code is returned as the second tuple element."""
+    import translator, importlib
 
-    mock_detect = MagicMock(return_value="hi")
-    mock_instance = MagicMock()
-    mock_instance.translate.return_value = "Hello world"
-    mock_cls = MagicMock(return_value=mock_instance)
-
+    mock_dt, mm_cls, mm_inst, g_cls, g_inst = _make_deep_translator_mock(
+        mymemory_result="Hello world"
+    )
     with patch.dict('sys.modules', {
-        'deep_translator': MagicMock(GoogleTranslator=mock_cls),
-        'langdetect': MagicMock(detect=mock_detect),
+        'deep_translator': mock_dt,
+        'langdetect': MagicMock(detect=MagicMock(return_value="hi")),
     }):
         importlib.reload(translator)
         result, detected = await translator.translate("नमस्ते दुनिया", "en")
 
     assert detected == "hi"
-
     importlib.reload(translator)
 
 
 # ---------------------------------------------------------------------------
-# test_translation_failure_returns_original
+# 5. Both engines fail → original text returned, no crash
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
 async def test_translation_failure_returns_original():
-    """If GoogleTranslator raises an exception, translate() returns the
-    original text rather than propagating the error."""
-    import translator
-    import importlib
+    """If both MyMemory and Google fail, original text is returned gracefully."""
+    import translator, importlib
 
-    mock_detect = MagicMock(return_value="en")
-    mock_instance = MagicMock()
-    mock_instance.translate.side_effect = Exception("network error")
-    mock_cls = MagicMock(return_value=mock_instance)
-
+    mock_dt, mm_cls, mm_inst, g_cls, g_inst = _make_deep_translator_mock(
+        mymemory_error=Exception("mymemory error"),
+        google_error=Exception("google error"),
+    )
     with patch.dict('sys.modules', {
-        'deep_translator': MagicMock(GoogleTranslator=mock_cls),
-        'langdetect': MagicMock(detect=mock_detect),
+        'deep_translator': mock_dt,
+        'langdetect': MagicMock(detect=MagicMock(return_value="en")),
     }):
         importlib.reload(translator)
         result, detected = await translator.translate("Hello world", "fr")
 
     # Must return the original text, not raise
     assert result == "Hello world"
-    # detected language is returned even on translation failure (en was detected)
     assert detected in ("unknown", "en")
-
     importlib.reload(translator)
 
 
 # ---------------------------------------------------------------------------
-# test_get_supported_languages
+# 6. Google fallback used when MyMemory fails
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_google_fallback_used_when_mymemory_fails():
+    """When MyMemory raises, Google is tried as fallback."""
+    import translator, importlib
+
+    mock_dt, mm_cls, mm_inst, g_cls, g_inst = _make_deep_translator_mock(
+        mymemory_error=Exception("mymemory unavailable"),
+        google_result="مرحبا بالعالم",
+    )
+    with patch.dict('sys.modules', {
+        'deep_translator': mock_dt,
+        'langdetect': MagicMock(detect=MagicMock(return_value="en")),
+    }):
+        importlib.reload(translator)
+        result, detected = await translator.translate("Hello world", "ar")
+
+    assert result == "مرحبا بالعالم"
+    g_inst.translate.assert_called_once()
+    importlib.reload(translator)
+
+
+# ---------------------------------------------------------------------------
+# 7. get_supported_languages
 # ---------------------------------------------------------------------------
 
 def test_get_supported_languages():
-    """get_supported_languages() returns a dict with at least 5 entries and
-    all values are non-empty strings."""
+    """Returns a dict with at least 5 entries, all non-empty strings."""
     import translator
 
     langs = translator.get_supported_languages()
 
-    assert isinstance(langs, dict), "Expected a dict"
-    assert len(langs) >= 5, f"Expected at least 5 languages, got {len(langs)}"
+    assert isinstance(langs, dict)
+    assert len(langs) >= 5
     for code, name in langs.items():
-        assert isinstance(code, str) and code, f"Language code must be a non-empty string: {code!r}"
-        assert isinstance(name, str) and name, f"Language name must be a non-empty string: {name!r}"
+        assert isinstance(code, str) and code
+        assert isinstance(name, str) and name

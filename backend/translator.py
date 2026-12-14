@@ -1,15 +1,19 @@
 """
 translator.py - Multilingual translation for Voicy.
 
-Pipeline: incoming text → auto-detect → GoogleTranslator → translated text → TTS
+Pipeline: incoming text → auto-detect → MyMemoryTranslator (primary) →
+          GoogleTranslator (fallback) → translated text → TTS
 
-Rate-limit strategy:
-- LRU cache (256 entries): identical (text, target) hits never reach Google
-- Global throttle: minimum 300ms between any two Google API calls
-- On rate-limit error: exponential backoff (2s, then 4s), then give up gracefully
-- On any failure: return original text — TTS pipeline never crashes
+Engine choice:
+- MyMemoryTranslator: proper API, no rate-limit issues for normal use,
+  5000 words/day free tier, no API key needed. Uses locale codes (en-GB etc.)
+- GoogleTranslator: unofficial scraping, rate-limits aggressively — used
+  as fallback only, with 1s throttle between calls.
+
+On any failure: return original text — TTS pipeline never crashes.
 """
 
+import asyncio
 import logging
 import time
 from functools import lru_cache
@@ -18,6 +22,8 @@ logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # Supported languages
+# Language codes for MyMemory use locale format (en-GB, ar-SA etc.)
+# Google uses simple codes (en, ar etc.)
 # ---------------------------------------------------------------------------
 
 SUPPORTED_LANGUAGES: dict[str, str] = {
@@ -33,26 +39,39 @@ SUPPORTED_LANGUAGES: dict[str, str] = {
     "it": "Italian",
 }
 
+# MyMemory locale codes for each language
+_MYMEMORY_CODES: dict[str, str] = {
+    "en":    "en-GB",
+    "es":    "es-ES",
+    "fr":    "fr-FR",
+    "de":    "de-DE",
+    "hi":    "hi-IN",
+    "ja":    "ja-JP",
+    "zh-CN": "zh-CN",
+    "ar":    "ar-SA",
+    "pt":    "pt-PT",
+    "it":    "it-IT",
+}
+
 # ---------------------------------------------------------------------------
-# Global throttle — enforces minimum gap between Google API calls
+# Google throttle (fallback only)
 # ---------------------------------------------------------------------------
 
-_last_api_call: float = 0.0
-_MIN_INTERVAL: float = 0.35  # 350ms between calls → safely under 5/sec limit
+_last_google_call: float = 0.0
+_GOOGLE_MIN_INTERVAL: float = 1.0  # 1s between Google calls when used as fallback
 
 
-def _throttle() -> None:
-    """Sleep if needed to stay under Google's rate limit."""
-    global _last_api_call
+def _google_throttle() -> None:
+    global _last_google_call
     now = time.monotonic()
-    wait = _MIN_INTERVAL - (now - _last_api_call)
+    wait = _GOOGLE_MIN_INTERVAL - (now - _last_google_call)
     if wait > 0:
         time.sleep(wait)
-    _last_api_call = time.monotonic()
+    _last_google_call = time.monotonic()
 
 
 # ---------------------------------------------------------------------------
-# Language detection (cached separately — no network call)
+# Language detection (cached — no network call)
 # ---------------------------------------------------------------------------
 
 @lru_cache(maxsize=512)
@@ -66,36 +85,36 @@ def _detect_language(text: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Translation cache + throttled API call
+# Translation — MyMemory primary, Google fallback, both cached
 # ---------------------------------------------------------------------------
 
 @lru_cache(maxsize=256)
-def _cached_google_translate(text: str, target_lang: str) -> str:
-    """
-    Call Google Translate with throttling. Cached by (text, target_lang).
-    Raises on failure so caller can handle retries.
-    """
-    _throttle()
+def _mymemory_translate(text: str, source_locale: str, target_locale: str) -> str:
+    """MyMemory translation. Cached by (text, source, target)."""
+    from deep_translator import MyMemoryTranslator  # type: ignore
+    return MyMemoryTranslator(source=source_locale, target=target_locale).translate(text)
+
+
+@lru_cache(maxsize=256)
+def _google_translate(text: str, target_lang: str) -> str:
+    """Google translation (fallback). Throttled + cached."""
+    _google_throttle()
     from deep_translator import GoogleTranslator  # type: ignore
     return GoogleTranslator(source="auto", target=target_lang).translate(text)
 
 
 def _translate_sync(text: str, target_lang: str) -> tuple[str, str]:
     """
-    Full synchronous translation with language detection, caching, and
-    exponential backoff on rate-limit errors.
-
-    Returns (translated_text, detected_language_code).
-    Never raises — returns (original, detected) on any failure.
+    Translate text to target_lang. Returns (translated_text, detected_lang).
+    Tries MyMemory first, then Google as fallback.
+    Never raises.
     """
-    # Guard: Google Translate hard limit is 5000 chars — truncate safely
+    # Guard: 5000-char hard limit — truncate safely
     if len(text) > 4500:
-        logger.warning(
-            "Text too long for translation (%d chars) — truncating to 4500.", len(text)
-        )
+        logger.warning("Text too long (%d chars) — truncating to 4500.", len(text))
         text = text[:4500]
 
-    # Detect language first (cached, no network)
+    # Detect source language (cached, no network)
     detected_lang = _detect_language(text)
 
     # Skip if target not supported
@@ -108,34 +127,27 @@ def _translate_sync(text: str, target_lang: str) -> tuple[str, str]:
     if detected_base == target_base:
         return text, detected_lang
 
-    # Try translation with exponential backoff on rate limits
-    backoff_delays = [2.0, 4.0]  # two retries: wait 2s, then 4s
-
-    for attempt, delay in enumerate([0] + backoff_delays, start=1):
-        if delay > 0:
-            logger.warning(
-                "Translation rate-limited (target=%s) — waiting %.0fs before retry %d.",
-                target_lang, delay, attempt,
-            )
-            time.sleep(delay)
-            # Clear cache entry so retry makes a fresh call
-            _cached_google_translate.cache_clear()
-
-        try:
-            translated = _cached_google_translate(text, target_lang)
+    # --- Primary: MyMemoryTranslator ---
+    try:
+        source_locale = _MYMEMORY_CODES.get(detected_lang, "en-GB")
+        target_locale = _MYMEMORY_CODES.get(target_lang, _MYMEMORY_CODES["en"])
+        translated = _mymemory_translate(text, source_locale, target_locale)
+        if translated and translated.strip():
             return translated, detected_lang
-        except Exception as exc:
-            exc_str = str(exc).lower()
-            is_rate_limit = "too many requests" in exc_str or "429" in exc_str
+    except Exception as exc:
+        logger.warning(
+            "MyMemory failed (target=%s): %s — trying Google fallback.", target_lang, exc
+        )
 
-            if is_rate_limit and attempt <= len(backoff_delays):
-                continue  # will retry with next backoff delay
-            else:
-                logger.warning(
-                    "Translation failed (target=%s) after %d attempt(s): %s — using original.",
-                    target_lang, attempt, exc,
-                )
-                return text, detected_lang
+    # --- Fallback: GoogleTranslator ---
+    try:
+        translated = _google_translate(text, target_lang)
+        if translated and translated.strip():
+            return translated, detected_lang
+    except Exception as exc:
+        logger.warning(
+            "Google fallback also failed (target=%s): %s — using original.", target_lang, exc
+        )
 
     return text, detected_lang
 
@@ -144,9 +156,6 @@ def _translate_sync(text: str, target_lang: str) -> tuple[str, str]:
 # Async public entry point
 # ---------------------------------------------------------------------------
 
-import asyncio  # noqa: E402  (import after sync helpers)
-
-
 async def translate(text: str, target_lang: str) -> tuple[str, str]:
     """
     Translate *text* to *target_lang* with automatic source language detection.
@@ -154,10 +163,9 @@ async def translate(text: str, target_lang: str) -> tuple[str, str]:
     Returns ``(translated_text, detected_language_code)``.
 
     - Cache hit: returns instantly, no network call.
-    - Cache miss: throttled Google Translate call (≥350ms between calls).
-    - Rate-limit: exponential backoff (2s + 4s), then returns original.
-    - Any other failure: returns original text immediately.
-    - Total timeout: 15 seconds (covers 2+4s backoff + network time).
+    - MyMemory primary (proper API, no rate limits for normal use).
+    - Google fallback (throttled to 1s between calls).
+    - Any failure: returns original text — never crashes.
     """
     if not text or not text.strip():
         return text, "unknown"
@@ -169,18 +177,14 @@ async def translate(text: str, target_lang: str) -> tuple[str, str]:
     try:
         translated, detected = await asyncio.wait_for(
             loop.run_in_executor(None, _translate_sync, text, target_lang),
-            timeout=15.0,
+            timeout=10.0,
         )
         return translated, detected
     except asyncio.TimeoutError:
-        logger.warning(
-            "Translation timed out after 15s (target=%s) — using original.", target_lang
-        )
+        logger.warning("Translation timed out (target=%s) — using original.", target_lang)
         return text, "unknown"
     except Exception as exc:
-        logger.warning(
-            "Translation error (target=%s): %s — using original.", target_lang, exc
-        )
+        logger.warning("Translation error (target=%s): %s — using original.", target_lang, exc)
         return text, "unknown"
 
 
