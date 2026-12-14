@@ -88,6 +88,13 @@ def _translate_sync(text: str, target_lang: str) -> tuple[str, str]:
     Returns (translated_text, detected_language_code).
     Never raises — returns (original, detected) on any failure.
     """
+    # Guard: Google Translate hard limit is 5000 chars — truncate safely
+    if len(text) > 4500:
+        logger.warning(
+            "Text too long for translation (%d chars) — truncating to 4500.", len(text)
+        )
+        text = text[:4500]
+
     # Detect language first (cached, no network)
     detected_lang = _detect_language(text)
 
