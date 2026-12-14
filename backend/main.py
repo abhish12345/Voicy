@@ -20,6 +20,7 @@ from fastapi.staticfiles import StaticFiles
 import audio_output
 import chunker
 import latency_tracker
+import translator
 from tts_engine import VOICES, TTSError, synthesize
 
 logger = logging.getLogger(__name__)
@@ -135,6 +136,11 @@ async def api_phrases():
     return {"phrases": quick_phrases}
 
 
+@app.get("/api/languages")
+async def api_languages():
+    return {"languages": translator.get_supported_languages()}
+
+
 # ---------------------------------------------------------------------------
 # WebSocket endpoint
 # ---------------------------------------------------------------------------
@@ -177,6 +183,8 @@ async def websocket_endpoint(websocket: WebSocket):
             voice = payload.get("voice", "en-US-GuyNeural")
             rate = payload.get("rate", "+0%")
             pitch = payload.get("pitch", "+0Hz")
+            source_lang = payload.get("source_lang", "en")
+            target_lang = payload.get("target_lang", "en")
 
             if not text:
                 continue
@@ -197,6 +205,21 @@ async def websocket_endpoint(websocket: WebSocket):
 
             ws_received_at = time.monotonic()
             session_ws_received_at = ws_received_at
+
+            # Translate text if source and target languages differ
+            original_text = text
+            translated_text = await translator.translate(text, source_lang, target_lang)
+            if source_lang != target_lang:
+                await websocket.send_text(
+                    json.dumps({
+                        "type": "translated",
+                        "original": original_text,
+                        "translated": translated_text,
+                        "source": source_lang,
+                        "target": target_lang,
+                    })
+                )
+            text = translated_text
 
             # Split into speakable chunks
             chunks = chunker.chunk_text(text)

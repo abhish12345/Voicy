@@ -1,6 +1,10 @@
 # Voicy — Type-to-Speak Voice Tool
 
+![License: MIT](https://img.shields.io/badge/License-MIT-purple.svg)
+
 Type a message in your browser and have it spoken aloud in a live Google Meet or Microsoft Teams call in near real time.
+
+**What's New** — see the full [CHANGELOG](CHANGELOG.md) for version history.
 
 ---
 
@@ -144,6 +148,12 @@ WebSocket gives the server a push channel to signal `speaking:start`, `latency`,
 - A single asyncio event loop handles all WebSocket connections; CPU-bound work (pydub decode, numpy normalization) will block it.
 
 **Fix**: shard by audio device. Run one worker process per virtual-cable device (each with its own event loop and sounddevice context). A Redis queue in front distributes users across workers. For cloud use cases (no hardware audio), replace sounddevice with a WebRTC sender (e.g. `aiortc`) and stream PCM over a data channel.
+
+---
+
+## Contributing
+
+Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for setup instructions, project structure, code style guidelines, and good-first-issue ideas.
 
 ---
 

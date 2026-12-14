@@ -663,6 +663,37 @@
     .share-steps li { font-size: .85rem; line-height: 1.5; }
 
     /* ------------------------------------------------------------------ */
+    /* Translation section                                                  */
+    /* ------------------------------------------------------------------ */
+    .translation-row {
+      display: flex; align-items: center; gap: .75rem; flex-wrap: wrap;
+      margin-top: .9rem;
+      padding-top: .9rem;
+      border-top: 1px solid var(--border-subtle);
+    }
+    .translation-status {
+      font-size: .78rem;
+      font-weight: 500;
+      white-space: nowrap;
+    }
+    .translation-status.inactive { color: var(--text-muted); }
+    .translation-status.active   { color: var(--success); }
+
+    .translation-preview {
+      background: rgba(109,40,217,0.08);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: .55rem .9rem;
+      font-size: .82rem;
+      color: var(--text);
+      display: none;
+      margin-top: .6rem;
+      transition: opacity .4s;
+    }
+    .translation-preview.visible { display: block; }
+    .translation-preview .tp-label { color: var(--text-muted); font-size: .74rem; margin-right: .3rem; }
+
+    /* ------------------------------------------------------------------ */
     /* Responsive                                                           */
     /* ------------------------------------------------------------------ */
     @media (max-width: 540px) {
@@ -774,6 +805,21 @@
         </div>
       </div>
     </div>
+
+    <!-- Translation row -->
+    <div class="translation-row">
+      <div class="control-group">
+        <label class="control-label" for="source-lang-select">🌐 From</label>
+        <select id="source-lang-select" aria-label="Source language"></select>
+      </div>
+      <div class="control-group">
+        <label class="control-label" for="target-lang-select">🗣️ To</label>
+        <select id="target-lang-select" aria-label="Target language"></select>
+      </div>
+      <span class="translation-status inactive" id="translation-status">No translation</span>
+    </div>
+    <!-- Translation preview -->
+    <div class="translation-preview" id="translation-preview"></div>
   </div>
 
   <!-- Quick phrases card -->
@@ -901,6 +947,12 @@
   const shareModal         = document.getElementById('share-modal');
   const btnShareModalClose = document.getElementById('btn-share-modal-close');
 
+  // Translation controls
+  const sourceLangSelect     = document.getElementById('source-lang-select');
+  const targetLangSelect     = document.getElementById('target-lang-select');
+  const translationStatus    = document.getElementById('translation-status');
+  const translationPreview   = document.getElementById('translation-preview');
+
   // -----------------------------------------------------------------------
   // Browser TTS mode flag (resolved after loadStatus)
   // -----------------------------------------------------------------------
@@ -1011,6 +1063,8 @@
           // Refresh the latency table shortly after the record is stored
           setTimeout(loadLatency, 800);
         }
+      } else if (msg.type === 'translated') {
+        showTranslationPreview(msg.original, msg.translated);
       } else if (msg.type === 'speaking') {
         setSpeaking(msg.status === 'start');
       } else if (msg.type === 'error') {
@@ -1050,6 +1104,8 @@
       voice: voiceSelect.value || 'en-US-GuyNeural',
       rate:  getRateStr(),
       pitch: getPitchStr(),
+      source_lang: sourceLangSelect ? sourceLangSelect.value || 'en' : 'en',
+      target_lang: targetLangSelect ? targetLangSelect.value || 'en' : 'en',
     };
     window._voicySendTs = Date.now();
     window._voicyLatencyReported = false;
@@ -1156,6 +1212,62 @@
     } catch { /* ignore */ }
   }
   loadStatus();
+
+  // -----------------------------------------------------------------------
+  // Languages (translation dropdowns)
+  // -----------------------------------------------------------------------
+  function updateTranslationStatus() {
+    const src = sourceLangSelect.value;
+    const tgt = targetLangSelect.value;
+    if (src === tgt) {
+      translationStatus.textContent = 'No translation';
+      translationStatus.className = 'translation-status inactive';
+    } else {
+      translationStatus.textContent = 'Translation active';
+      translationStatus.className = 'translation-status active';
+    }
+  }
+
+  async function loadLanguages() {
+    try {
+      const res = await fetch('/api/languages');
+      if (!res.ok) return;
+      const data = await res.json();
+      const langs = data.languages || {};
+      [sourceLangSelect, targetLangSelect].forEach(sel => {
+        sel.innerHTML = '';
+        for (const [code, name] of Object.entries(langs)) {
+          const opt = document.createElement('option');
+          opt.value = code;
+          opt.textContent = name;
+          sel.appendChild(opt);
+        }
+        // Default to English
+        if (sel.querySelector('option[value="en"]')) {
+          sel.value = 'en';
+        }
+      });
+      updateTranslationStatus();
+    } catch { /* ignore */ }
+  }
+
+  sourceLangSelect.addEventListener('change', updateTranslationStatus);
+  targetLangSelect.addEventListener('change', updateTranslationStatus);
+
+  loadLanguages();
+
+  // Translation preview (fades out after 4 s)
+  let translationPreviewTimer = null;
+  function showTranslationPreview(original, translated) {
+    translationPreview.innerHTML =
+      '<span class="tp-label">Original:</span>' + escapeHtml(original) +
+      ' &rarr; <span class="tp-label">Translated:</span>' + escapeHtml(translated);
+    translationPreview.classList.add('visible');
+    if (translationPreviewTimer) clearTimeout(translationPreviewTimer);
+    translationPreviewTimer = setTimeout(() => {
+      translationPreview.classList.remove('visible');
+    }, 4000);
+  }
 
   // -----------------------------------------------------------------------
   // Quick phrases
