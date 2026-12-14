@@ -1,24 +1,23 @@
 """
 translator.py - Multilingual translation for Voicy.
 
-Pipeline: incoming text → GoogleTranslator (deep-translator, source="auto") → translated text → TTS
-Language detection via langdetect.
-On any failure the original text is returned so the TTS pipeline never crashes.
+Pipeline: incoming text → auto-detect → GoogleTranslator → translated text → TTS
 
-Rate-limit handling:
-- LRU cache: identical (text, target_lang) pairs are never re-sent to Google
-- On rate-limit error: one retry after a 1-second backoff
-- Timeout: 5 seconds (increased from 3s to accommodate retries)
+Rate-limit strategy:
+- LRU cache (256 entries): identical (text, target) hits never reach Google
+- Global throttle: minimum 300ms between any two Google API calls
+- On rate-limit error: exponential backoff (2s, then 4s), then give up gracefully
+- On any failure: return original text — TTS pipeline never crashes
 """
 
-import asyncio
 import logging
+import time
 from functools import lru_cache
 
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
-# Supported languages (target languages only)
+# Supported languages
 # ---------------------------------------------------------------------------
 
 SUPPORTED_LANGUAGES: dict[str, str] = {
@@ -35,86 +34,127 @@ SUPPORTED_LANGUAGES: dict[str, str] = {
 }
 
 # ---------------------------------------------------------------------------
-# Translation cache — avoids repeat API calls for identical inputs
+# Global throttle — enforces minimum gap between Google API calls
+# ---------------------------------------------------------------------------
+
+_last_api_call: float = 0.0
+_MIN_INTERVAL: float = 0.35  # 350ms between calls → safely under 5/sec limit
+
+
+def _throttle() -> None:
+    """Sleep if needed to stay under Google's rate limit."""
+    global _last_api_call
+    now = time.monotonic()
+    wait = _MIN_INTERVAL - (now - _last_api_call)
+    if wait > 0:
+        time.sleep(wait)
+    _last_api_call = time.monotonic()
+
+
+# ---------------------------------------------------------------------------
+# Language detection (cached separately — no network call)
+# ---------------------------------------------------------------------------
+
+@lru_cache(maxsize=512)
+def _detect_language(text: str) -> str:
+    """Detect language of text. Cached — same text never re-detected."""
+    try:
+        from langdetect import detect  # type: ignore
+        return detect(text)
+    except Exception:
+        return "unknown"
+
+
+# ---------------------------------------------------------------------------
+# Translation cache + throttled API call
 # ---------------------------------------------------------------------------
 
 @lru_cache(maxsize=256)
-def _cached_translate(text: str, target_lang: str) -> tuple[str, str]:
+def _cached_google_translate(text: str, target_lang: str) -> str:
     """
-    Cached synchronous translation.
-    Returns (translated_text, detected_language_code).
-    Result is cached by (text, target_lang) so repeated phrases never hit Google again.
+    Call Google Translate with throttling. Cached by (text, target_lang).
+    Raises on failure so caller can handle retries.
     """
-    try:
-        from langdetect import detect  # type: ignore
-        detected_lang = detect(text)
-    except Exception:
-        detected_lang = "unknown"
+    _throttle()
+    from deep_translator import GoogleTranslator  # type: ignore
+    return GoogleTranslator(source="auto", target=target_lang).translate(text)
 
-    # If target is not supported, return original unchanged
+
+def _translate_sync(text: str, target_lang: str) -> tuple[str, str]:
+    """
+    Full synchronous translation with language detection, caching, and
+    exponential backoff on rate-limit errors.
+
+    Returns (translated_text, detected_language_code).
+    Never raises — returns (original, detected) on any failure.
+    """
+    # Detect language first (cached, no network)
+    detected_lang = _detect_language(text)
+
+    # Skip if target not supported
     if target_lang not in SUPPORTED_LANGUAGES:
         return text, detected_lang
 
-    # If detected source matches target, skip translation
+    # Skip if detected source matches target
     detected_base = detected_lang.lower().replace("-", "")
     target_base = target_lang.lower().replace("-", "")
     if detected_base == target_base:
         return text, detected_lang
 
-    from deep_translator import GoogleTranslator  # type: ignore
-    translated = GoogleTranslator(source="auto", target=target_lang).translate(text)
-    return translated, detected_lang
+    # Try translation with exponential backoff on rate limits
+    backoff_delays = [2.0, 4.0]  # two retries: wait 2s, then 4s
 
-
-def _translate_sync(text: str, target_lang: str) -> tuple[str, str]:
-    """
-    Synchronous translation with rate-limit retry.
-    Tries the cache first. On rate-limit error, waits 1s and retries once.
-    On any other error, returns original text.
-    Runs in a thread executor from the async wrapper.
-    """
-    import time
-
-    try:
-        return _cached_translate(text, target_lang)
-    except Exception as exc:
-        exc_str = str(exc).lower()
-        is_rate_limit = "too many requests" in exc_str or "429" in exc_str
-
-        if is_rate_limit:
+    for attempt, delay in enumerate([0] + backoff_delays, start=1):
+        if delay > 0:
             logger.warning(
-                "Translation rate-limited (target=%s) — retrying after 1s.", target_lang
+                "Translation rate-limited (target=%s) — waiting %.0fs before retry %d.",
+                target_lang, delay, attempt,
             )
-            # Evict the failed cache entry so retry goes through
-            _cached_translate.cache_clear()
-            time.sleep(1.0)
-            try:
-                return _cached_translate(text, target_lang)
-            except Exception as retry_exc:
+            time.sleep(delay)
+            # Clear cache entry so retry makes a fresh call
+            _cached_google_translate.cache_clear()
+
+        try:
+            translated = _cached_google_translate(text, target_lang)
+            return translated, detected_lang
+        except Exception as exc:
+            exc_str = str(exc).lower()
+            is_rate_limit = "too many requests" in exc_str or "429" in exc_str
+
+            if is_rate_limit and attempt <= len(backoff_delays):
+                continue  # will retry with next backoff delay
+            else:
                 logger.warning(
-                    "Translation retry failed (target=%s): %s — using original text.",
-                    target_lang, retry_exc,
+                    "Translation failed (target=%s) after %d attempt(s): %s — using original.",
+                    target_lang, attempt, exc,
                 )
-                return text, "unknown"
-        else:
-            logger.warning(
-                "Translation failed (target=%s): %s — using original text.",
-                target_lang, exc,
-            )
-            return text, "unknown"
+                return text, detected_lang
+
+    return text, detected_lang
+
+
+# ---------------------------------------------------------------------------
+# Async public entry point
+# ---------------------------------------------------------------------------
+
+import asyncio  # noqa: E402  (import after sync helpers)
 
 
 async def translate(text: str, target_lang: str) -> tuple[str, str]:
     """
     Translate *text* to *target_lang* with automatic source language detection.
 
-    Returns a tuple ``(translated_text, detected_language_code)``.
+    Returns ``(translated_text, detected_language_code)``.
 
-    - Checks LRU cache first — no API call for repeated phrases.
-    - On rate-limit: one retry after 1-second backoff.
-    - Timeout: 5 seconds total (covers initial call + 1s wait + retry).
-    - On any exception, returns ``(text, "unknown")`` — never crashes.
+    - Cache hit: returns instantly, no network call.
+    - Cache miss: throttled Google Translate call (≥350ms between calls).
+    - Rate-limit: exponential backoff (2s + 4s), then returns original.
+    - Any other failure: returns original text immediately.
+    - Total timeout: 15 seconds (covers 2+4s backoff + network time).
     """
+    if not text or not text.strip():
+        return text, "unknown"
+
     if target_lang == "auto" or target_lang not in SUPPORTED_LANGUAGES:
         return text, "unknown"
 
@@ -122,21 +162,21 @@ async def translate(text: str, target_lang: str) -> tuple[str, str]:
     try:
         translated, detected = await asyncio.wait_for(
             loop.run_in_executor(None, _translate_sync, text, target_lang),
-            timeout=5.0,
+            timeout=15.0,
         )
         return translated, detected
     except asyncio.TimeoutError:
         logger.warning(
-            "Translation timed out (target=%s) — using original text.", target_lang
+            "Translation timed out after 15s (target=%s) — using original.", target_lang
         )
         return text, "unknown"
     except Exception as exc:
         logger.warning(
-            "Translation failed (target=%s): %s — using original text.", target_lang, exc
+            "Translation error (target=%s): %s — using original.", target_lang, exc
         )
         return text, "unknown"
 
 
 def get_supported_languages() -> dict[str, str]:
-    """Return the dict of supported language codes → human-readable names."""
+    """Return supported language codes → human-readable names."""
     return SUPPORTED_LANGUAGES
