@@ -1043,11 +1043,35 @@
       if (msg.type === 'speak') {
         // Browser TTS mode: speak the chunk using SpeechSynthesis
         const utt = new SpeechSynthesisUtterance(msg.text);
-        // Try to match the selected browser voice
-        const selectedVoice = voiceSelect.value;
         const voices = window.speechSynthesis.getVoices();
-        const matched = voices.find(v => v.name === selectedVoice);
-        if (matched) utt.voice = matched;
+        const targetLang = targetLangSelect ? targetLangSelect.value || 'en' : 'en';
+
+        // Set utterance language so browser uses correct phonetics
+        utt.lang = targetLang;
+
+        // Try to find a voice matching the target language
+        // First try exact match on selected voice name
+        const selectedVoice = voiceSelect.value;
+        const exactMatch = voices.find(v => v.name === selectedVoice);
+
+        // If selected voice language matches target, use it
+        // Otherwise find best matching voice for target language
+        const selectedLangOk = exactMatch && exactMatch.lang.toLowerCase().startsWith(targetLang.toLowerCase().split('-')[0]);
+
+        if (selectedLangOk) {
+          utt.voice = exactMatch;
+        } else {
+          // Find a voice whose lang matches the target language code
+          const langMatch = voices.find(v =>
+            v.lang.toLowerCase().startsWith(targetLang.toLowerCase().split('-')[0])
+          );
+          if (langMatch) {
+            utt.voice = langMatch;
+          }
+          // If no match found, leave voice unset — browser will use utt.lang
+          // to pick the best available voice automatically
+        }
+
         window.speechSynthesis.speak(utt);
 
         // Report latency to server on first speak message per utterance
@@ -1244,7 +1268,20 @@
     } catch { /* ignore */ }
   }
 
-  targetLangSelect.addEventListener('change', updateTranslationStatus);
+  targetLangSelect.addEventListener('change', () => {
+    updateTranslationStatus();
+    // Auto-select a matching voice for the new target language
+    if (window.speechSynthesis) {
+      const targetLang = targetLangSelect.value;
+      const voices = window.speechSynthesis.getVoices();
+      if (voices.length > 0) {
+        const match = voices.find(v =>
+          v.lang.toLowerCase().startsWith(targetLang.toLowerCase().split('-')[0])
+        );
+        if (match) voiceSelect.value = match.name;
+      }
+    }
+  });
 
   loadLanguages();
 
