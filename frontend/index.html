@@ -809,11 +809,7 @@
     <!-- Translation row -->
     <div class="translation-row">
       <div class="control-group">
-        <label class="control-label" for="source-lang-select">🌐 From</label>
-        <select id="source-lang-select" aria-label="Source language"></select>
-      </div>
-      <div class="control-group">
-        <label class="control-label" for="target-lang-select">🗣️ To</label>
+        <label class="control-label" for="target-lang-select">🗣️ Speak in</label>
         <select id="target-lang-select" aria-label="Target language"></select>
       </div>
       <span class="translation-status inactive" id="translation-status">No translation</span>
@@ -948,7 +944,6 @@
   const btnShareModalClose = document.getElementById('btn-share-modal-close');
 
   // Translation controls
-  const sourceLangSelect     = document.getElementById('source-lang-select');
   const targetLangSelect     = document.getElementById('target-lang-select');
   const translationStatus    = document.getElementById('translation-status');
   const translationPreview   = document.getElementById('translation-preview');
@@ -1064,7 +1059,7 @@
           setTimeout(loadLatency, 800);
         }
       } else if (msg.type === 'translated') {
-        showTranslationPreview(msg.original, msg.translated);
+        showTranslationPreview(msg.original, msg.translated, msg.detected, msg.target);
       } else if (msg.type === 'speaking') {
         setSpeaking(msg.status === 'start');
       } else if (msg.type === 'error') {
@@ -1104,7 +1099,6 @@
       voice: voiceSelect.value || 'en-US-GuyNeural',
       rate:  getRateStr(),
       pitch: getPitchStr(),
-      source_lang: sourceLangSelect ? sourceLangSelect.value || 'en' : 'en',
       target_lang: targetLangSelect ? targetLangSelect.value || 'en' : 'en',
     };
     window._voicySendTs = Date.now();
@@ -1214,12 +1208,13 @@
   loadStatus();
 
   // -----------------------------------------------------------------------
-  // Languages (translation dropdowns)
+  // Languages (translation dropdown)
   // -----------------------------------------------------------------------
+  let supportedLanguages = {};
+
   function updateTranslationStatus() {
-    const src = sourceLangSelect.value;
     const tgt = targetLangSelect.value;
-    if (src === tgt) {
+    if (!tgt || tgt === 'en') {
       translationStatus.textContent = 'No translation';
       translationStatus.className = 'translation-status inactive';
     } else {
@@ -1233,35 +1228,43 @@
       const res = await fetch('/api/languages');
       if (!res.ok) return;
       const data = await res.json();
-      const langs = data.languages || {};
-      [sourceLangSelect, targetLangSelect].forEach(sel => {
-        sel.innerHTML = '';
-        for (const [code, name] of Object.entries(langs)) {
-          const opt = document.createElement('option');
-          opt.value = code;
-          opt.textContent = name;
-          sel.appendChild(opt);
-        }
-        // Default to English
-        if (sel.querySelector('option[value="en"]')) {
-          sel.value = 'en';
-        }
-      });
+      supportedLanguages = data.languages || {};
+      targetLangSelect.innerHTML = '';
+      for (const [code, name] of Object.entries(supportedLanguages)) {
+        const opt = document.createElement('option');
+        opt.value = code;
+        opt.textContent = name;
+        targetLangSelect.appendChild(opt);
+      }
+      // Default to English
+      if (targetLangSelect.querySelector('option[value="en"]')) {
+        targetLangSelect.value = 'en';
+      }
       updateTranslationStatus();
     } catch { /* ignore */ }
   }
 
-  sourceLangSelect.addEventListener('change', updateTranslationStatus);
   targetLangSelect.addEventListener('change', updateTranslationStatus);
 
   loadLanguages();
 
   // Translation preview (fades out after 4 s)
   let translationPreviewTimer = null;
-  function showTranslationPreview(original, translated) {
+  function showTranslationPreview(original, translated, detectedCode, targetCode) {
+    const detectedName = supportedLanguages[detectedCode] || detectedCode || 'Unknown';
+    const targetName   = supportedLanguages[targetCode]   || targetCode   || 'Unknown';
+    const isNoTranslation = (detectedCode === targetCode);
+    let statusLine;
+    if (isNoTranslation) {
+      statusLine = '🌐 No translation needed (already ' + escapeHtml(targetName) + ')';
+    } else {
+      statusLine = '🌐 Detected: ' + escapeHtml(detectedName) + ' → Speaking in ' + escapeHtml(targetName);
+    }
     translationPreview.innerHTML =
-      '<span class="tp-label">Original:</span>' + escapeHtml(original) +
-      ' &rarr; <span class="tp-label">Translated:</span>' + escapeHtml(translated);
+      '<div class="tp-label">' + statusLine + '</div>' +
+      '<div style="margin-top:.3rem">' +
+        '&ldquo;' + escapeHtml(original) + '&rdquo; &rarr; &ldquo;' + escapeHtml(translated) + '&rdquo;' +
+      '</div>';
     translationPreview.classList.add('visible');
     if (translationPreviewTimer) clearTimeout(translationPreviewTimer);
     translationPreviewTimer = setTimeout(() => {

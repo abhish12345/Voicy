@@ -109,7 +109,7 @@ Browser → WebSocket /ws → Translator → Chunker → TTS Engine → Audio Ou
 
 **Client → Server:**
 ```json
-{"text": "Hello world", "voice": "en-US-GuyNeural", "rate": "+0%", "pitch": "+0Hz", "source_lang": "en", "target_lang": "es"}
+{"text": "Hello world", "voice": "en-US-GuyNeural", "rate": "+0%", "pitch": "+0Hz", "target_lang": "es"}
 ```
 
 **Server → Client message types:**
@@ -117,7 +117,7 @@ Browser → WebSocket /ws → Translator → Chunker → TTS Engine → Audio Ou
 |---|---|---|
 | `speak` | `{"text": "chunk"}` | Browser TTS mode: speak this chunk |
 | `speaking` | `{"status": "start"\|"done"}` | Speech started / finished |
-| `translated` | `{"original": "...", "translated": "...", "source": "en", "target": "es"}` | Translation preview |
+| `translated` | `{"original": "...", "translated": "...", "detected": "en", "target": "es"}` | Translation preview with auto-detected source |
 | `latency` | `{"ms": 342.1}` | Time from Enter to first audio |
 | `error` | `{"message": "..."}` | TTS or server error |
 
@@ -240,7 +240,6 @@ async def websocket_endpoint(websocket: WebSocket):
             voice = payload.get("voice", "en-US-GuyNeural")
             rate = payload.get("rate", "+0%")
             pitch = payload.get("pitch", "+0Hz")
-            source_lang = payload.get("source_lang", "en")
             target_lang = payload.get("target_lang", "en")
 
             if not text:
@@ -263,16 +262,16 @@ async def websocket_endpoint(websocket: WebSocket):
             ws_received_at = time.monotonic()
             session_ws_received_at = ws_received_at
 
-            # Translate text if source and target languages differ
+            # Translate text if target language differs from detected source
             original_text = text
-            translated_text = await translator.translate(text, source_lang, target_lang)
+            translated_text, detected_lang = await translator.translate(text, target_lang)
             if translated_text != original_text:
                 await websocket.send_text(
                     json.dumps({
                         "type": "translated",
                         "original": original_text,
                         "translated": translated_text,
-                        "source": source_lang,
+                        "detected": detected_lang,
                         "target": target_lang,
                     })
                 )

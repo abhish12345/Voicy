@@ -1,8 +1,8 @@
 """
 translator.py - Multilingual translation for Voicy.
 
-Pipeline: incoming text → GoogleTranslator (deep-translator) → translated text → TTS
-Offline fallback via argostranslate when available (optional dependency).
+Pipeline: incoming text → GoogleTranslator (deep-translator, source="auto") → translated text → TTS
+Language detection via langdetect.
 On any failure the original text is returned so the TTS pipeline never crashes.
 """
 
@@ -12,7 +12,7 @@ import logging
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
-# Supported languages
+# Supported languages (target languages only)
 # ---------------------------------------------------------------------------
 
 SUPPORTED_LANGUAGES: dict[str, str] = {
@@ -28,75 +28,72 @@ SUPPORTED_LANGUAGES: dict[str, str] = {
     "it": "Italian",
 }
 
-# ---------------------------------------------------------------------------
-# Optional argostranslate import
-# ---------------------------------------------------------------------------
 
-try:
-    import argostranslate.package  # noqa: F401
-    import argostranslate.translate as _argos_translate
-    _ARGOS_AVAILABLE = True
-except ImportError:
-    _ARGOS_AVAILABLE = False
+def _translate_sync(text: str, target_lang: str) -> tuple[str, str]:
+    """Synchronous translation with auto source detection.
 
-
-def _translate_sync(text: str, source_lang: str, target_lang: str) -> str:
-    """Synchronous translation; run in a thread executor from the async wrapper.
-
-    Tries deep-translator (GoogleTranslator) first. If argostranslate is
-    installed and deep-translator fails, falls back to the offline engine.
+    Returns (translated_text, detected_language_code).
+    Runs in a thread executor from the async wrapper.
     """
+    try:
+        from langdetect import detect  # type: ignore
+        detected_lang = detect(text)
+    except Exception:
+        detected_lang = "unknown"
+
+    # If target is not supported, return original unchanged
+    if target_lang not in SUPPORTED_LANGUAGES:
+        return text, detected_lang
+
+    # If detected source matches target, skip translation
+    # Normalise zh-cn / zh-CN comparison
+    detected_base = detected_lang.lower().replace("-", "")
+    target_base = target_lang.lower().replace("-", "")
+    if detected_base == target_base:
+        return text, detected_lang
+
     try:
         from deep_translator import GoogleTranslator  # type: ignore
 
-        gt = GoogleTranslator(source=source_lang, target=target_lang)
-        return gt.translate(text)
+        translated = GoogleTranslator(source="auto", target=target_lang).translate(text)
+        return translated, detected_lang
     except Exception as exc:
-        if _ARGOS_AVAILABLE:
-            logger.info(
-                "deep-translator failed (%s); trying argostranslate offline fallback.", exc
-            )
-            translated = _argos_translate.translate(text, source_lang, target_lang)
-            if translated:
-                return translated
-        raise
+        logger.warning("Translation failed (target=%s): %s — using original text.", target_lang, exc)
+        return text, "unknown"
 
 
-async def translate(text: str, source_lang: str, target_lang: str) -> str:
+async def translate(text: str, target_lang: str) -> tuple[str, str]:
     """
-    Translate *text* from *source_lang* to *target_lang*.
+    Translate *text* to *target_lang* with automatic source language detection.
 
-    - Returns *text* unchanged when source == target.
+    Returns a tuple ``(translated_text, detected_language_code)``.
+
+    - If *target_lang* is ``"auto"`` or not in SUPPORTED_LANGUAGES, returns
+      ``(text, "unknown")`` without making any network call.
     - Runs the synchronous deep-translator call in a thread executor so it
       does not block the asyncio event loop.
-    - On any exception, logs a warning and returns the original *text* so
-      the TTS pipeline always has something to speak.
+    - On any exception, returns ``(text, "unknown")`` — never crashes.
     """
-    if source_lang == target_lang:
-        return text
+    if target_lang == "auto" or target_lang not in SUPPORTED_LANGUAGES:
+        return text, "unknown"
 
     loop = asyncio.get_event_loop()
     try:
-        translated = await asyncio.wait_for(
-            loop.run_in_executor(None, _translate_sync, text, source_lang, target_lang),
+        translated, detected = await asyncio.wait_for(
+            loop.run_in_executor(None, _translate_sync, text, target_lang),
             timeout=3.0,
         )
-        return translated
+        return translated, detected
     except asyncio.TimeoutError:
         logger.warning(
-            "Translation timed out (source=%s, target=%s) — using original text.",
-            source_lang,
-            target_lang,
+            "Translation timed out (target=%s) — using original text.", target_lang
         )
-        return text
+        return text, "unknown"
     except Exception as exc:
         logger.warning(
-            "Translation failed (source=%s, target=%s): %s — using original text.",
-            source_lang,
-            target_lang,
-            exc,
+            "Translation failed (target=%s): %s — using original text.", target_lang, exc
         )
-        return text
+        return text, "unknown"
 
 
 def get_supported_languages() -> dict[str, str]:
