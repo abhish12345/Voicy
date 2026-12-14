@@ -85,7 +85,64 @@ async def lifespan(app: FastAPI):
 # App
 # ---------------------------------------------------------------------------
 
-app = FastAPI(title="Voicy Type-to-Speak", lifespan=lifespan)
+app = FastAPI(
+    title="Voicy — Type-to-Speak",
+    description="""
+## Type a message. Hear it in your meeting.
+
+Voicy lets you type a message in your browser and have it spoken aloud in a live
+Google Meet or Microsoft Teams call in near real time.
+
+### Pipeline
+```
+Browser → WebSocket /ws → Translator → Chunker → TTS Engine → Audio Output → Virtual Mic / Browser Speech
+```
+
+### Key features
+- **Streaming TTS** — speech starts on the first clause, not the full message
+- **Multilingual translation** — 10 languages via Google Translate (no API key)
+- **Dual-mode audio** — VB-Cable/BlackHole when available; browser `speechSynthesis` fallback
+- **Quick phrases** — 6 configurable one-click phrases with keyboard shortcuts
+- **Latency logging** — SQLite-backed, displayed live in the UI
+
+### WebSocket protocol (`ws://localhost:8000/ws`)
+
+**Client → Server:**
+```json
+{"text": "Hello world", "voice": "en-US-GuyNeural", "rate": "+0%", "pitch": "+0Hz", "source_lang": "en", "target_lang": "es"}
+```
+
+**Server → Client message types:**
+| type | payload | meaning |
+|---|---|---|
+| `speak` | `{"text": "chunk"}` | Browser TTS mode: speak this chunk |
+| `speaking` | `{"status": "start"\|"done"}` | Speech started / finished |
+| `translated` | `{"original": "...", "translated": "...", "source": "en", "target": "es"}` | Translation preview |
+| `latency` | `{"ms": 342.1}` | Time from Enter to first audio |
+| `error` | `{"message": "..."}` | TTS or server error |
+
+**Client → Server (latency report, browser TTS mode only):**
+```json
+{"type": "latency_report", "ms": 312.5}
+```
+""",
+    version="1.2.0",
+    contact={
+        "name": "Abhishek Kumar",
+        "email": "abhishekkumarnwd71@gmail.com",
+        "url": "https://github.com/abhish12345/Voicy",
+    },
+    license_info={
+        "name": "MIT",
+        "url": "https://github.com/abhish12345/Voicy/blob/main/LICENSE",
+    },
+    openapi_tags=[
+        {"name": "status", "description": "Server health and configuration"},
+        {"name": "speech", "description": "Stop speech and latency data"},
+        {"name": "config", "description": "Quick phrases and supported languages"},
+    ],
+    lifespan=lifespan,
+)
 
 # Serve frontend static files
 if FRONTEND_DIR.exists():
@@ -104,7 +161,7 @@ async def serve_index():
     return JSONResponse({"error": "Frontend not found."}, status_code=404)
 
 
-@app.get("/api/status")
+@app.get("/api/status", tags=["status"])
 async def api_status():
     return {
         "status": "ok",
@@ -115,13 +172,13 @@ async def api_status():
     }
 
 
-@app.get("/api/latency")
+@app.get("/api/latency", tags=["speech"])
 async def api_latency():
     rows = await latency_tracker.get_last_n(20)
     return {"measurements": rows}
 
 
-@app.post("/api/stop")
+@app.post("/api/stop", tags=["speech"])
 async def api_stop():
     global current_stop_event, current_task
     current_stop_event.set()
@@ -131,12 +188,12 @@ async def api_stop():
     return {"stopped": True}
 
 
-@app.get("/api/phrases")
+@app.get("/api/phrases", tags=["config"])
 async def api_phrases():
     return {"phrases": quick_phrases}
 
 
-@app.get("/api/languages")
+@app.get("/api/languages", tags=["config"])
 async def api_languages():
     return {"languages": translator.get_supported_languages()}
 
